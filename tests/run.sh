@@ -2251,6 +2251,23 @@ expect_calls "skills/review-pr calls its scripts" "$review_skill" \
   'scripts/preflight.sh" review-pr origin' 'scripts/pr-data.sh" pr' 'scripts/pr-data.sh" issue' 'scripts/pr-data.sh" ci' 'scripts/pr-data.sh" feedback' \
   'scripts/pr-refs.sh"' 'scripts/pr-body-parse.jq"'
 
+# every reference that a skill names exists; in create-pr the line that names one tells the model to read it (a reference nobody reads is dead text)
+ref_problems=""
+for skill_file in "$create_skill" "$review_skill"; do
+  for ref in $(grep -o 'references/[a-z-]*\.md' "$skill_file" | sort -u); do
+    [[ -f $root/plugins/dotclaude-dev/$ref ]] || ref_problems="$ref_problems [$ref does not exist]"
+  done
+done
+while IFS= read -r ref_line; do
+  [[ $ref_line == *Read* ]] || ref_problems="$ref_problems [no Read on: ${ref_line:0:50}]"
+done < <(grep 'references/[a-z-]*\.md' "$create_skill")
+if [[ -z $ref_problems ]]; then
+  report "skills: the references that the skills name exist, create-pr reads each one" ok
+else
+  report "skills: the references that the skills name exist, create-pr reads each one" fail "$ref_problems"
+fi
+expect_calls "skills/create-pr reads the references of its judgment steps" "$create_skill" 'references/file-risk.md'
+
 # what a script replaced, and what an earlier review found, stays out of the skills
 expect_none "skills/create-pr keeps the replaced commands and the old dialogs out" "$create_skill" \
   '@\{u\}' 'git fetch <remote>' 'git rev-list' 'git branch --show-current' 'gh repo view' 'gh api user' 'remote-host\.sh' 'pr-create\.sh" repo' \
