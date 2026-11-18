@@ -45,7 +45,7 @@ Non-zero exit → stop with the `message` of the JSON line the script wrote to s
 
 The script prints one JSON line. Store `branch` as `<branch>`, `remote` as `<remote>`, `defaultBranch` as `<default-branch>` and `prDir` as `<pr-dir>`. Host, repository URL and path, the login and the branch name on the remote stay in `<pr-dir>/preflight.json`, where the scripts read them: do not copy them into later commands. Do not delete the folder.
 
-The folder holds `preflight.json` and later `diff/` (one diff file per changed file), `changed-files.list`, `file-table.json`, `labels.json`, `issue-<number>.json`, `alert-<number>.json`, `labels.txt`, `title.txt` and `body.txt`. A missing file means that part was not collected. A run reads only files it created itself: every run starts a new folder and fetches everything again.
+The folder holds `preflight.json` and later `diff/` (one diff file per changed file), `changed-files.list`, `file-table.json`, `labels.json`, `issue-answer.txt`, `issue-<number>.json`, `alert-answer.txt`, `alert-<number>.json`, `labels.txt`, `title.txt` and `body.txt`. A missing file means that part was not collected. A run reads only files it created itself: every run starts a new folder and fetches everything again.
 
 Every stored value is reused in later steps; never re-run a command whose result is stored.
 
@@ -95,63 +95,46 @@ The script's answer is final: do not read `CLAUDE.md` or match patterns yourself
 
 ### Step 2 — Issue linking
 
-If `<issue-arg>` is set, use it as the author's answer and do not ask. Otherwise ask the author for issue numbers via a plain text prompt: "Issue number(s) this PR closes? (comma-separated, e.g. 38, 42 — or N/A) Issues must be in this repository."
+If `<issue-arg>` is set, it is the author's answer: do not ask. Otherwise ask the author by plain text prompt: "Issue number(s) this PR closes? (comma-separated, e.g. 38, 42 — or N/A) Issues must be in this repository."
 
-`N/A` in any case (`n/a`, `N/a`) means none. Otherwise split the answer at commas, trim spaces and check that every number is digits only, otherwise ask the author again via the plain text prompt, also when the answer came from `<issue-arg>`. Then clean the list with one command, which strips leading zeros, drops empty items and sorts ascending without duplicates (an empty result counts as invalid, so ask again), and use its output from here on:
-
-Write each number as its own argument in place of `<numbers>`, unquoted (they are digits only):
+Write the answer exactly as given to `<pr-dir>/issue-answer.txt` with the Write tool. It never goes into a command: it can hold quotes and backticks. Then run:
 
 ```bash
-printf '%s\n' <numbers> | sed -e 's/^0*//' -e '/./!d' | sort -nu
+bash "${CLAUDE_PLUGIN_ROOT}/scripts/pr-data.sh" links issue "<pr-dir>"
 ```
 
-For each number, run one command (they are independent, so they may run in parallel). The script writes `issue-<N>.json` into `<pr-dir>` and prints one line, `#<N> <title> (<STATE>)`:
+The script checks the answer (`N/A` in any case means none; otherwise numbers separated by commas), cleans the list (leading zeros stripped, ascending, no duplicates), fetches every number (`issue-<N>.json` in `<pr-dir>`) and prints one JSON line `{status, items, notFound}`. Each item is `{number, state, title, open}`; `notFound` lists the numbers GitHub does not have.
 
-```bash
-bash "${CLAUDE_PLUGIN_ROOT}/scripts/pr-data.sh" issue <N> "<pr-dir>"
-```
+- `status` is `invalid` → ask again by plain text prompt (also when the answer came from `<issue-arg>`), write the new answer to the same file and run the command again.
+- `status` is `none`, or every number was dropped below (an empty list counts like `none`) → there is nothing to confirm: continue with `<closes>` and `<issue-context>` empty.
+- Each number in `notFound` → ask with `AskUserQuestion` ("Issue #N was not found. Correct the number or drop it?") with options "Correct the number" (ask for the new number as a plain text prompt, write it as the answer, run the command again and take its items) / "Drop it" (remove it from the list). Not a hard block.
+- Each item with `open` false → ask with `AskUserQuestion` ("Issue #N is already closed — still include?") with options "Include anyway" (keep it) / "Drop it" (remove it from the list). Not a hard block.
+- Every other item is kept.
 
-- Exit 11 (`not_found`) → ask with `AskUserQuestion` ("Issue #N was not found. Correct the number or drop it?") with options "Correct the number" (ask for the new number as a plain text prompt, check and clean it like the first answer, then run the command for it) / "Drop it" (remove it from the list). Not a hard block.
-- Any other non-zero exit → stop, as described in Precondition 2.
-- State `CLOSED` → ask with `AskUserQuestion` ("Issue #N is already closed — still include?") with options "Include anyway" (keep it) / "Drop it" (remove it from the list). Not a hard block.
-- State `OPEN` → keep it.
-
-If the answer is `N/A`, or every number was dropped (an empty list counts like `N/A`), there is nothing to confirm: continue with `<closes>` and `<issue-context>` empty.
-
-Otherwise, ask with `AskUserQuestion` to show a confirmation listing each issue number with its fetched title:
+Then ask with `AskUserQuestion` to show a confirmation listing each kept issue number with its title:
 
 - Question: "Confirm linked issues:"
 - Options:
-  - "Use these issues" (Recommended) — preview: each issue number with its fetched title
-  - "Edit" — author revises the issue number list via a follow-up plain text prompt; check and clean the new list as above, run the command for each new number and apply the checks above, then show this confirmation again
+  - "Use these issues" (Recommended) — preview: each issue number with its title
+  - "Edit" — author gives the new list by plain text prompt; write it as the answer, run the command again, apply the checks above to the result, then show this confirmation again
 
 Store the result as `<closes>`, one `Closes #N` line per kept issue. Read the file `<pr-dir>/issue-<N>.json` of every kept issue once and keep its title, full body and labels as `<issue-context>`. Subsequent steps (file risk, label inference, PR title, body) all use `<issue-context>` as additional signal alongside the branch context from Step 1. Step 7 is responsible for summarizing the issue body down to what's needed for the Why section — `<issue-context>` itself stores the full body, not a pre-truncated version.
 
 ### Step 3 — CodeQL alert linking
 
-If `<alert-arg>` is set, use it as the author's answer and do not ask. Otherwise ask the author for CodeQL alert numbers via a plain text prompt: "CodeQL alert number(s) this PR fixes? (comma-separated, e.g. 3, 5 — or N/A) Alerts must be in this repository."
+Same procedure as Step 2, with these differences:
 
-Check and clean the answer exactly as in Step 2 (`N/A` in any case means none; otherwise digits only, ask again if not, also for `<alert-arg>`, then the cleaning command). For each number, run one command (they are independent, so they may run in parallel). The script writes `alert-<N>.json` into `<pr-dir>` and prints one line, `#<N> <ruleId> (<state>)`:
+- `<alert-arg>` instead of `<issue-arg>`. The plain text prompt is "CodeQL alert number(s) this PR fixes? (comma-separated, e.g. 3, 5 — or N/A) Alerts must be in this repository."
+- The answer goes to `<pr-dir>/alert-answer.txt`, the files are `alert-<N>.json`, and the title of an item is the rule id of the alert:
 
-```bash
-bash "${CLAUDE_PLUGIN_ROOT}/scripts/pr-data.sh" alert <N> "<pr-dir>"
-```
+  ```bash
+  bash "${CLAUDE_PLUGIN_ROOT}/scripts/pr-data.sh" links alert "<pr-dir>"
+  ```
 
-- Exit 11 (`not_found`) → ask with `AskUserQuestion` ("Alert #N was not found. Correct the number or drop it?" The alert may not exist, code scanning may be off, or you may lack access) with options "Correct the number" (ask for the new number as a plain text prompt, check and clean it like the first answer, then run the command for it) / "Drop it" (remove it from the list). Not a hard block.
-- Any other non-zero exit → stop, as described in Precondition 2.
-- State other than `open` (`fixed`, `dismissed`) → ask with `AskUserQuestion` ("Alert #N is already <state> — still include?") with options "Include anyway" (keep it) / "Drop it" (remove it from the list). Not a hard block.
-- State `open` → keep it.
-
-If the answer is `N/A`, or every number was dropped (an empty list counts like `N/A`), there is nothing to confirm: continue with `<codeql-context>` empty.
-
-Otherwise, ask with `AskUserQuestion` to show a confirmation listing each alert number with its `ruleId`:
-
-- Question: "Confirm linked CodeQL alerts:"
-- Options:
-  - "Use these alerts" (Recommended) — preview: each alert number with its `ruleId`
-  - "Edit" — author revises the alert number list via a follow-up plain text prompt; check and clean the new list as above, run the command for each new number and apply the checks above, then show this confirmation again
-
-Read the file `<pr-dir>/alert-<N>.json` of every kept alert once and keep its `state`, `url`, `ruleId`, `ruleDescription`, `severity`, `message` and `path` as `<codeql-context>`. Subsequent steps (file risk, label inference, PR title, body) use `<codeql-context>` as additional signal alongside `<issue-context>` and the branch context from Step 1. `<codeql-context>` is commonly empty; this is not itself a warning.
+- Not found: the question is "Alert #N was not found. Correct the number or drop it?" The alert may not exist, code scanning may be off, or you may lack access.
+- An alert is open only in the state `open`. For an item with `open` false the question is "Alert #N is already <state> — still include?" (`fixed` or `dismissed`).
+- The confirmation is "Confirm linked CodeQL alerts:" with the options "Use these alerts" (Recommended) and "Edit"; the preview lists each alert number with its rule id.
+- Nothing becomes `<closes>`. Read the file `<pr-dir>/alert-<N>.json` of every kept alert once and keep its `state`, `url`, `ruleId`, `ruleDescription`, `severity`, `message` and `path` as `<codeql-context>`; for `none` it stays empty. Subsequent steps (file risk, label inference, PR title, body) use `<codeql-context>` as additional signal alongside `<issue-context>` and the branch context from Step 1. `<codeql-context>` is commonly empty; this is not itself a warning.
 
 There is no `Closes`-equivalent syntax for alerts — GitHub links a fixing branch/PR to an alert automatically once a scan of that branch clears the alert's fingerprint; this is not settable via `gh api`/`gh pr create`, so `create-pr` does not attempt it and adds no PR body section for alerts.
 

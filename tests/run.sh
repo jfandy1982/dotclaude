@@ -10,7 +10,7 @@
 #   pr-data.sh: pr and refs
 #       pr-data.sh pr: PR fields, base commit, computed checks, argument validation
 #   pr-data.sh: issue, ci, feedback
-#       pr-data.sh issue, alert, ci, feedback: files written, one-line outputs, failures
+#       pr-data.sh issue, alert, links, ci, feedback: files written, one-line outputs, failures, the answer of the author cleaned and fetched
 #   the fake gh itself
 #       tests/stub/gh.sh: required flags (exit 97), api answers by endpoint
 #   error contract (contract.sh)
@@ -42,7 +42,7 @@
 #   skills: manual-only, so the model never starts them from a loose description match
 #       disable-model-invocation in all three skills
 #   skills/create-pr: --issue and --alert arguments
-#       create-pr argument-hint and the number cleaning command
+#       create-pr argument-hint, the answers of Steps 2 and 3 handed over through files
 #   the index at the top of this file
 #       every section of this file is listed here
 set -u
@@ -177,6 +177,7 @@ run_data() {
   PR_DIR=$(mktemp -d "$tmp/work-XXXXXX")
   [[ -n ${NO_PREFLIGHT:-} ]] || seed_preflight "$PR_DIR"
   [[ -z $SEED_PR_JSON ]] || cp "$SEED_PR_JSON" "$PR_DIR/pr.json"
+  [[ -z ${ANSWER_FILE:-} ]] || printf '%s' "$ANSWER_TEXT" > "$PR_DIR/$ANSWER_FILE"
   for arg in "$@"; do
     args+=("${arg//PR_DIR/$PR_DIR}")
   done
@@ -472,6 +473,117 @@ stub=$(new_stub)
 printf '%s\n' '[]' > "$stub/issue-view.out"
 run_data "$stub" issue 12 PR_DIR
 expect_error_empty "issue/an answer that is not an issue object" 1 other false "$PR_DIR"
+
+# links: the answer of the author is read from a file, cleaned, and each number is fetched (the fake gh answers every number with the same canned object)
+# run_links <stub-dir> <issue|alert> <answer>: run_data with the answer in <kind>-answer.txt of the fresh folder (LINKS_DIR); LINKS_STUB is the stub
+run_links() {
+  LINKS_STUB=$1
+  ANSWER_FILE="$2-answer.txt" ANSWER_TEXT=$3 run_data "$1" links "$2" PR_DIR
+  LINKS_DIR=$PR_DIR
+  return 0
+}
+# expect_links <name> <jq-filter> [no-fetch]: the last links run succeeded with one JSON line and the filter holds for it;
+# no-fetch also requires that no gh call was made and no issue or alert file was written
+expect_links() {
+  local name=$1 filter=$2 mode=${3:-} fetched=""
+  if [[ $mode == no-fetch ]] && { [[ -e $LINKS_STUB/calls.log ]] || ls "$LINKS_DIR" | grep -qE '^(issue|alert)-[0-9]'; }; then
+    fetched="a call or a file: $(cat "$LINKS_STUB/calls.log" 2> /dev/null) $(ls "$LINKS_DIR")"
+  fi
+  if [[ -z $fetched && $DATA_CODE -eq 0 && $(wc -l < "$tmp/data.err" | tr -d ' ') -eq 0 ]] && jq -e "$filter" "$tmp/data.out" > /dev/null 2>&1; then
+    report "$name" ok
+  else
+    report "$name" fail "exit $DATA_CODE; stdout: $(cat "$tmp/data.out"); stderr: $(cat "$tmp/data.err"); $fetched"
+  fi
+  return 0
+}
+
+printf '%s\n' '{"number":12,"title":"Sample","state":"OPEN","body":"b","labels":[]}' > "$tmp/links-issue-open.json"
+for answer in 'N/A' 'n/a' 'N/a' '  n/A  '; do
+  stub=$(new_stub)
+  run_links "$stub" issue "$answer"
+  expect_links "links/issue: '$answer' means none, no fetch" '. == {status: "none", items: [], notFound: []}' no-fetch
+done
+for answer in '' 'abc' '38,x' '38,,42' '38 42' '0' '00, 0' '#38' '38; touch x' '-1' $'38\n42' '3.8'; do
+  stub=$(new_stub)
+  run_links "$stub" issue "$answer"
+  expect_links "links/issue: '${answer//$'\n'/\\n}' is invalid, no fetch" '. == {status: "invalid", items: [], notFound: []}' no-fetch
+done
+
+# an answer that holds shell syntax is data: invalid, and nothing in it runs
+stub=$(new_stub)
+run_links "$stub" issue '$(touch '"$tmp"'/pwned), `touch '"$tmp"'/pwned2`'
+expect_links "links/issue: shell syntax in the answer is invalid, no fetch" '.status == "invalid"' no-fetch
+[[ ! -e $tmp/pwned && ! -e $tmp/pwned2 ]] &&
+  report "links/issue: nothing in the answer was run" ok || report "links/issue: nothing in the answer was run" fail "a file was created"
+
+# cleaning: leading zeros stripped, duplicates and spaces gone, ascending; one call and one file per number
+stub=$(new_stub)
+cp "$tmp/links-issue-open.json" "$stub/issue-view.out"
+run_links "$stub" issue '042, 38,0,038 , 7'
+expect_links "links/issue: three numbers give three items" '.status == "ok" and (.items | length) == 3 and .notFound == []'
+[[ $(awk '{ print $3 }' "$stub/calls.log" | paste -sd, -) == "7,38,42" && -f $LINKS_DIR/issue-7.json && -f $LINKS_DIR/issue-38.json && -f $LINKS_DIR/issue-42.json ]] &&
+  report "links/issue: one call and one file per number, ascending, zeros and duplicates dropped" ok ||
+  report "links/issue: one call and one file per number, ascending, zeros and duplicates dropped" fail "$(cat "$stub/calls.log"); $(ls "$LINKS_DIR")"
+
+# the item: number, state, title, open
+stub=$(new_stub)
+cp "$tmp/links-issue-open.json" "$stub/issue-view.out"
+run_links "$stub" issue '12'
+expect_links "links/issue: an open issue" '.items == [{number: 12, state: "OPEN", title: "Sample", open: true}]'
+stub=$(new_stub)
+jq '.state = "CLOSED"' "$tmp/links-issue-open.json" > "$stub/issue-view.out"
+run_links "$stub" issue '12'
+expect_links "links/issue: a closed issue is not open" '.items[0].open == false and .items[0].state == "CLOSED"'
+
+# not found is collected, not fatal
+stub=$(new_stub)
+fail_stub "$stub" issue-view 1 "GraphQL: Could not resolve to an issue or pull request with the number of 9."
+run_links "$stub" issue '9, 10'
+expect_links "links/issue: numbers GitHub does not have are collected" '. == {status: "ok", items: [], notFound: [9, 10]}'
+
+# every other failure ends the run with the contract line and its exit code, nothing on stdout
+stub=$(new_stub)
+fail_stub "$stub" issue-view 4 "authentication required"
+run_links "$stub" issue '9'
+expect_error "links/issue: an auth failure is an error" 10 auth false
+stub=$(new_stub)
+fail_stub "$stub" issue-view 1 "error connecting to api.github.com"
+run_links "$stub" issue '9'
+expect_error "links/issue: a network failure is an error" 13 network true
+stub=$(new_stub)
+printf '%s\n' '[]' > "$stub/issue-view.out"
+run_links "$stub" issue '9'
+expect_error "links/issue: an answer that is no issue is an error" 1 other false
+
+# alerts: the rule id is the title, state open is open, every other state is not
+stub=$(new_stub)
+cp "$fixtures/gh/alert-open.json" "$stub/api-alerts.out"
+run_links "$stub" alert '3'
+expect_links "links/alert: an open alert" '.items == [{number: 3, state: "open", title: "js/sql-injection", open: true}]'
+for st in fixed dismissed; do
+  stub=$(new_stub)
+  cp "$fixtures/gh/alert-$st.json" "$stub/api-alerts.out"
+  run_links "$stub" alert '4'
+  expect_links "links/alert: a $st alert is not open" ".items[0].open == false and .items[0].state == \"$st\""
+done
+stub=$(new_stub)
+fail_stub "$stub" api-alerts 1 "Advanced Security must be enabled for this repository to use code scanning. (HTTP 403)" '{"message":"x"}'
+run_links "$stub" alert '3'
+expect_links "links/alert: code scanning off is not found" '. == {status: "ok", items: [], notFound: [3]}'
+stub=$(new_stub)
+run_links "$stub" alert 'N/A'
+expect_links "links/alert: N/A means none" '.status == "none"'
+
+# usage: another kind, no answer file, wrong argument count
+stub=$(new_stub)
+run_links "$stub" issue '3'
+run_stub "$stub" "$script" links label "$LINKS_DIR"
+expect_error "usage/links: a kind other than issue or alert" 2 usage false
+work=$(new_work)
+run_stub "$stub" "$script" links issue "$work"
+expect_error_text "links/no answer file" 1 other false "Write the answer of the author first"
+run_stub "$stub" "$script" links issue
+expect_error "usage/links: without a folder" 2 usage false
 
 # ci works offline on the pr.json that pr wrote
 count=$(jq length "$fixtures/gh/ci-cases.json")
@@ -2170,7 +2282,7 @@ done
 # each skill calls its scripts
 expect_calls "skills/create-pr calls its scripts" "$create_skill" \
   'scripts/preflight.sh" create-pr' 'scripts/branch-diff.sh" files' 'scripts/pr-checklist.sh" ' \
-  'scripts/pr-data.sh" issue' 'scripts/pr-data.sh" alert' 'scripts/pr-create.sh" labels' 'scripts/pr-create.sh" check-labels' 'scripts/pr-body-check.sh"' 'scripts/pr-create.sh" create' \
+  'scripts/pr-data.sh" links issue' 'scripts/pr-data.sh" links alert' 'scripts/pr-create.sh" labels' 'scripts/pr-create.sh" check-labels' 'scripts/pr-body-check.sh"' 'scripts/pr-create.sh" create' \
   'references/pr-body.md'
 expect_calls "skills/review-pr calls its scripts" "$review_skill" \
   'scripts/preflight.sh" review-pr origin' 'scripts/pr-data.sh" pr' 'scripts/pr-data.sh" issue' 'scripts/pr-data.sh" ci' 'scripts/pr-data.sh" feedback' \
@@ -2179,7 +2291,7 @@ expect_calls "skills/review-pr calls its scripts" "$review_skill" \
 # what a script replaced, and what an earlier review found, stays out of the skills
 expect_none "skills/create-pr keeps the replaced commands and the old dialogs out" "$create_skill" \
   '@\{u\}' 'git fetch <remote>' 'git rev-list' 'git branch --show-current' 'gh repo view' 'gh api user' 'remote-host\.sh' 'pr-create\.sh" repo' \
-  'list-open-prs' 'update mode' 'Mode Detection' \
+  'list-open-prs' 'update mode' 'Mode Detection' 'pr-data\.sh" (issue|alert) ' 'sort -nu' 'printf .%s.n. <numbers>' \
   '^git diff <remote>/<default-branch>' ':\(glob\)' 'repos/\{owner\}/\{repo\}' '<host>|<repo-url>|<repo-path>|<remote-url>' 'pr-body-parse\.jq' \
   'multiSelect' 'multi-select' 'Change something else' '--limit 50' 'jq --arg name' '<yes\|no> \["<label>"' '### 🔴|### 🟡|### 🟢|- \[ \]'
 expect_none "skills/review-pr keeps the replaced commands out" "$review_skill" \
@@ -2247,14 +2359,8 @@ else
   report "skills/create-pr has a quoted argument-hint for --issue and --alert" fail "argument-hint missing, not quoted or without both options"
 fi
 
-# The cleaning command of Step 2 is run as written: strips zeros, drops empty items, dedupes, sorts ascending
-clean_lines=$(grep -F '| sort -nu' "$create_skill")
-if [[ $(printf '%s\n' "$clean_lines" | wc -l) -eq 1 ]]; then
-  clean_cmd=${clean_lines//<numbers>/042 38 0 038 00 7}
-  expect_text "skills/create-pr number cleaning command" <(bash -c "$clean_cmd") $'7\n38\n42'
-else
-  report "skills/create-pr number cleaning command" fail "expected exactly one cleaning command line"
-fi
+# The number cleaning is done by `pr-data.sh links` (tested above): Steps 2 and 3 hand the answer over through a file, never through a command
+expect_calls "skills/create-pr hands the answers over through files" "$create_skill" 'issue-answer.txt' 'alert-answer.txt'
 
 # ---- the index at the top of this file ----
 
