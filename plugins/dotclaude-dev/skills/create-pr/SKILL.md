@@ -238,6 +238,8 @@ Default `<draft-state>` to "Ready for review". It has exactly two values, "Draft
 
 #### Combined preview and confirmation loop
 
+Read `${CLAUDE_PLUGIN_ROOT}/references/preview-loop.md` once now: it defines the three follow-up dialogs and how to apply a correction.
+
 Render `<title>`, `<selected-labels>`, the full `<body>` (What/Why + File risk + Merge danger + Closes + PR checklist), and `<draft-state>` together as one combined preview. If `<title>` is empty (show it as "(missing, needs your input)") or fails conventional commit format, or if no `type:` label was inferred, call this out explicitly in the preview rather than silently presenting it as final. Show the notes kept in Step 4 as well (a dropped label, a missing `type:` label, a `type: deployment` conflict, a linked issue's label that the diff contradicts). After every correction in the loop, check the notes again and show only those that still apply. If `<merge-danger>` is empty, add the one-line note "Merge danger: two-way (section omitted)" to the preview so the author can tell it was considered — preview only, never part of `<body>`. If `<checklist-state>` is `unusable`, show the note kept in Step 1 as well — informational only, it doesn't block "Looks good, create it."
 
 Ask with `AskUserQuestion` (single-select):
@@ -246,19 +248,11 @@ Ask with `AskUserQuestion` (single-select):
 - Put the full combined preview text into the `preview` field of every option, so it is visible in the dialog whichever option has focus; do not also print it as text above the dialog.
 - Options (four, the most a dialog allows):
   - "Looks good, create it" (Recommended) — exit the loop, proceed to Step 8
-  - "Change body" — the section dialog below
-  - "Change title or labels" — the title and labels dialog below
-  - "Change links or draft state" — the links dialog below
+  - "Change body" — the section dialog of `preview-loop.md`
+  - "Change title or labels" — the title and labels dialog of `preview-loop.md`
+  - "Change links or draft state" — the links dialog of `preview-loop.md`
 
-The three follow-up dialogs are single-select too, so each option can carry a `preview` with the current text of what it changes. The author picks one entry, you ask for the correction as a plain text prompt (except "Draft or ready", which toggles without asking), apply it, re-render the combined preview and ask the question above again. To change several things, the author goes round the loop again.
-
-| Dialog | Options | Preview of each option | The correction |
-| --- | --- | --- | --- |
-| Change body | What, Why, File risk, Merge danger | the current text of that section (Merge danger: "(none, two-way)" when empty) | updates `<body>`; File risk keeps the format of `pr-body.md`; Merge danger sets `<merge-danger>` (empty means two-way) and rebuilds its section, so Step 8 finds both in agreement |
-| Change title or labels | Title, Labels | the current `<title>` (or "(missing, needs your input)"), the current `<selected-labels>` | a corrected label goes through the Step 4 verification, a failing one is not set and the preview says so |
-| Change links or draft state | Issue links, CodeQL alert links, Draft or ready | the current `Closes` lines (or "none"), the current alerts (or "none"), the current `<draft-state>` | see below |
-
-A corrected issue or alert list goes through the checks of Step 2 or 3 (not found, already closed, fixed or dismissed). Then rebuild only what is derived from the links mechanically: `<closes>`, `<issue-context>` or `<codeql-context>`, and the `## Closes` section. If a new open alert flags a file, raise that file as Step 5 says, take it out of a group, and update `<file-risk>` and the body. The Why, the labels and the title are not re-derived: the author already approved them. Add the note "Why, labels and title were not re-derived from the new links." to the next preview. "Draft or ready" toggles `<draft-state>` between "Draft" and "Ready for review".
+After a change option, apply the correction as `preview-loop.md` says, re-render the combined preview and ask the question above again.
 
 Loop has no fixed iteration cap — repeat until the author chooses "Looks good, create it."
 

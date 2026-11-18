@@ -2266,7 +2266,7 @@ if [[ -z $ref_problems ]]; then
 else
   report "skills: the references that the skills name exist, create-pr reads each one" fail "$ref_problems"
 fi
-expect_calls "skills/create-pr reads the references of its judgment steps" "$create_skill" 'references/labels.md' 'references/file-risk.md'
+expect_calls "skills/create-pr reads the references of its judgment steps" "$create_skill" 'references/labels.md' 'references/file-risk.md' 'references/preview-loop.md'
 
 # what a script replaced, and what an earlier review found, stays out of the skills
 expect_none "skills/create-pr keeps the replaced commands and the old dialogs out" "$create_skill" \
