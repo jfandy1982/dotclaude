@@ -2266,6 +2266,15 @@ if [[ -z $ref_problems ]]; then
 else
   report "skills: the references that the skills name exist, create-pr reads each one" fail "$ref_problems"
 fi
+# a word budget per skill: the text is loaded on every run, so it must not grow back unnoticed (lower a ceiling when a skill shrinks, raise one only with a reason)
+for budget in create-pr:4050 review-pr:2950 doctor:1150; do
+  skill_words=$(wc -w < "$root/plugins/dotclaude-dev/skills/${budget%%:*}/SKILL.md" | tr -d ' ')
+  if [[ $skill_words -le ${budget##*:} ]]; then
+    report "skills/${budget%%:*} stays within its word budget" ok
+  else
+    report "skills/${budget%%:*} stays within its word budget" fail "$skill_words words, the ceiling is ${budget##*:}"
+  fi
+done
 expect_calls "skills/create-pr reads the references of its judgment steps" "$create_skill" 'references/labels.md' 'references/file-risk.md' 'references/preview-loop.md'
 
 # what a script replaced, and what an earlier review found, stays out of the skills
