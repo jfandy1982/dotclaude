@@ -1,6 +1,6 @@
 ---
 name: create-pr
-description: Use when creating a pull request for the current branch, which is already committed and pushed. Asks for linked issues and CodeQL alerts, infers labels, title and body with a per-file risk section from the diff, shows one preview and creates the PR with gh. Updating an existing PR is not supported yet.
+description: Use when creating a pull request for the current branch, which is already committed and pushed. Asks for linked issues and CodeQL alerts, infers labels, title and body with a per-file risk section from the diff, shows one preview and creates the PR with gh. Only creates: stops when the branch already has an open PR.
 disable-model-invocation: true
 compatibility: Requires git, gh CLI, jq and internet access to GitHub
 argument-hint: '[--issue numbers-or-na] [--alert numbers-or-na]'
@@ -35,7 +35,7 @@ Anything else (a token that is neither `--issue`, `--alert` nor part of a value,
 
 **Precondition 2 — Preflight**
 
-One script runs every check that needs no judgment, in this order: this is a git repository; the branch has an upstream on a remote, is not behind it and has no commits that are not on it yet (the remote is fetched first); the login on the host of the remote works; the repository behind the remote is readable; the branch is not the default branch. Then it creates a temporary folder. What is collected for the PR is saved in that folder, so later steps can read parts of it instead of carrying all of it in the conversation.
+One script runs every check that needs no judgment, in this order: this is a git repository; the branch has an upstream on a remote, is not behind it and has no commits that are not on it yet (the remote is fetched first); the login on the host of the remote works; the repository behind the remote is readable; the branch is not the default branch; the branch has no open PR (create-pr only creates a PR, so an open one stops the run). Then it creates a temporary folder. What is collected for the PR is saved in that folder, so later steps can read parts of it instead of carrying all of it in the conversation.
 
 ```bash
 bash "${CLAUDE_PLUGIN_ROOT}/scripts/preflight.sh" create-pr
@@ -48,17 +48,6 @@ The script prints one JSON line. Store `branch` as `<branch>`, `remote` as `<rem
 The folder holds `preflight.json` and later `diff/` (one diff file per changed file), `changed-files.list`, `file-table.json`, `labels.json`, `issue-<number>.json`, `alert-<number>.json`, `labels.txt`, `title.txt` and `body.txt`. A missing file means that part was not collected. A run reads only files it created itself: every run starts a new folder and fetches everything again.
 
 Every stored value is reused in later steps; never re-run a command whose result is stored.
-
-## Mode Detection
-
-```bash
-bash "${CLAUDE_PLUGIN_ROOT}/scripts/pr-create.sh" list-open-prs "<pr-dir>"
-```
-
-The script prints the open PRs of the branch as a JSON array of `{number, title, url}`.
-
-- Array not empty → **update mode is the only path**. (not yet implemented — stop with: "Update mode is not yet implemented. PR #`<number>` (`<url>`) is already open for this branch.", with the first entry of the array.)
-- Array empty → proceed to create flow.
 
 ## Create Flow
 
