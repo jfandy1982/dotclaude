@@ -142,6 +142,8 @@ There is no `Closes`-equivalent syntax for alerts — GitHub links a fixing bran
 
 ### Step 4 — Label selection
 
+Read `${CLAUDE_PLUGIN_ROOT}/references/labels.md` once now: it says how to infer the `type:` and `aspect:` label.
+
 ```bash
 bash "${CLAUDE_PLUGIN_ROOT}/scripts/pr-create.sh" labels "<pr-dir>"
 ```
@@ -153,15 +155,7 @@ The script writes the labels that may be chosen to `<pr-dir>/labels.json` and pr
 - `mode` is `taxonomy` → the printed labels are the ones with `type:` or `aspect:` prefix; use only those. Suppress all other labels (`priority:`, `status:`, community labels).
 - `mode` is `fallback` → no `type:`/`aspect:` labels exist; the printed labels are all repo labels. The enforcement rules below do not apply — suggest the most appropriate label from what is available, no minimum-selection required.
 
-**Inference:** From the branch context gathered in Step 1 (commit messages, branch name, changed files, diff), `<issue-context>` from Step 2, and `<codeql-context>` from Step 3, infer a suggested `type:` label. Conventional commit prefixes are the primary signal (mapped with the table below); changed files, diff content, and any linked issue reinforce or override when the prefix signal is weak or absent. If no clear signal, no `type:` label is inferred.
-
-From the branch context gathered in Step 1 (changed files, diff content), `<issue-context>` from Step 2, and `<codeql-context>` from Step 3, infer a suggested `aspect:` label. Signal: changed files and diff content, weighed against the fetched label descriptions (Step 4) for topic/area match — e.g. changes concentrated in UI components/templates suggest `aspect: ui`, changes to CLI/API surface suggest `aspect: api`, changes to repo tooling/config suggest `aspect: repo`; a linked CodeQL alert's flagged file path reinforces this same matching (e.g. an alert flagging an auth file alongside a `security` aspect label). No inference is attempted from branch name — too context-dependent to guess reliably. If no clear signal, no `aspect:` label is inferred.
-
-A `type:` or `aspect:` label that a linked issue carries (from `<issue-context>`) and that exists in the label list is a strong signal: prefer it over a weak or absent signal from the commit prefix or the diff, and keep the note "Linked issue has `<label>`, the diff suggests `<derived guess>`." for the Step 7 preview when the two disagree, so the author can pick.
-
-Infer at most one label per prefix (one `type:`, one `aspect:`); the author can change or add labels in the loop.
-
-If no `type:` label could be inferred, leave the slot empty rather than blocking.
+**Inference:** infer the suggested `type:` and `aspect:` label as `labels.md` says, from the branch context of Step 1, `<issue-context>` from Step 2, `<codeql-context>` from Step 3 and the label descriptions the script printed. Map a commit type to a label with the table below.
 
 #### Commit type and label
 
@@ -180,7 +174,7 @@ One table, used in both directions: Step 4 maps a commit type to a label, Step 6
 - Backward, a label gives the first commit type listed for it (`type: bug` → `fix`, `type: enhancement` → `feat`, `type: chore` → `chore`). A label without a row (`type: breaking-change`, `type: dependencies`, `type: deployment`, `type: deprecation`) gives no commit type.
 - A scope in a commit prefix (`fix(ui):`) counts as its type for the label. A scope is kept in the title only if the author types one in the loop; a scope that only a commit message used is dropped.
 - A mapped label that does not exist in the repository is dropped by the verification below, with a note.
-- The table is the default: the diff and the label of a linked issue can still override it, as described above.
+- The table is the default: the diff and the label of a linked issue can still override it, as `labels.md` describes.
 
 #### Verification
 
