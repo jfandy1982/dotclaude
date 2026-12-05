@@ -1,6 +1,6 @@
 ---
 name: review-pr
-description: Use when preparing the review of an open pull request whose body has a `## File risk` section. Currently only prepares an isolated worktree, collects the PR context and lists the changed files; the review itself is not implemented yet. Does not handle drafts, fork PRs or deployment PRs.
+description: Use when preparing the review of an open pull request whose body has a File risk section. Currently only prepares an isolated worktree, collects the PR context and lists the changed files; the review itself is not implemented yet. Does not handle drafts, fork PRs or deployment PRs.
 disable-model-invocation: true
 compatibility: Requires git, gh CLI, jq and internet access to GitHub
 argument-hint: '[--pr number-or-url]'

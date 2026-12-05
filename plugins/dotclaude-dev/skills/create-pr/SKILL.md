@@ -1,6 +1,6 @@
 ---
 name: create-pr
-description: Use when creating a pull request for the current branch, which is already committed and pushed. Asks for linked issues and CodeQL alerts, infers labels, title and body with a per-file risk section from the diff, shows one preview and creates the PR with gh. Only creates: stops when the branch already has an open PR.
+description: Use when creating a pull request for the current branch, which is already committed and pushed. Asks for linked issues and CodeQL alerts, infers labels, title and body with a per-file risk section from the diff, shows one preview and creates the PR with gh. Only creates; stops when the branch already has an open PR.
 disable-model-invocation: true
 compatibility: Requires git, gh CLI, jq and internet access to GitHub
 argument-hint: '[--issue numbers-or-na] [--alert numbers-or-na]'
