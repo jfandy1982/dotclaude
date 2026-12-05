@@ -66,41 +66,22 @@ Non-zero exit → stop, as described in Precondition 2, except exit code 2: `<pr
 
 Store the printed JSON as `<pr>`. Reuse `<pr>` and `<pr-dir>` in later steps, do not re-fetch. `<pr.files>` is not in `<pr>`; read it from `<pr-dir>/pr.json` when needed. The body is in `<pr-dir>/body.txt`.
 
-**Precondition 4 — PR belongs to origin**
+Then check whether the PR is in scope. The script reads `pr.json` and `preflight.json` and prints one JSON line `{verdict, message, warning}` (it exits 0 in every case):
 
-A PR URL makes `gh pr view` fetch from the repository in that URL, ignoring `--repo`. `<pr.sameRepo>` is not `true` → stop:
+```bash
+bash "${CLAUDE_PLUGIN_ROOT}/scripts/pr-data.sh" gate "<pr-dir>"
+```
 
-> "PR `<pr.url>` is not in this repo's `origin` `<repo-url>`. Run `/review-pr` from a clone of the target repo instead."
+Non-zero exit → stop, as described in Precondition 2. Otherwise:
 
-**Precondition 5 — PR is open and ready for review**
-
-`<pr.state>` is not `OPEN` → stop:
-
-> "PR `<pr.number>` is `<pr.state>` — review-pr only reviews open PRs."
-
-`<pr.isDraft>` is `true` → stop:
-
-> "PR `<pr.number>` is still a draft — mark it ready for review, then re-run `/review-pr`."
-
-**Precondition 6 — PR is not from a fork**
-
-`<pr.isCrossRepository>` is `true` → stop:
-
-> "PR `<pr.number>` comes from a fork — review-pr does not support PRs from forks yet."
+- `warning` is not `null` → print it as one plain line (the PR was authored by the user running the skill; the warning never stops the skill).
+- `verdict` is `stop` → stop with `message`.
+- `verdict` is `skip` → skip with `message`. This is not an error (a warning that was printed stays).
+- `verdict` is `ok` → continue.
 
 ## Content gates
 
-Checked in order, after all preconditions have passed. They look at the content of the PR, not at the environment, using `<pr>` and `<pr-dir>/body.txt` from Precondition 3.
-
-**Gate 1 — Reviewer is the author (warning only)**
-
-This gate never stops the skill. When `<pr.author.login>` equals `<username>` (ignoring case), print this warning as one plain line and continue: "Warning: you authored PR `<pr.number>`. review-pr is meant as an independent second look (four-eyes principle)."
-
-**Gate 2 — Deployment PR**
-
-`<pr.isDeployment>` is `true` → skip. This is not an error, so end the skill with only this message (a Gate 1 warning that was printed stays):
-
-> "PR `<pr.number>` is a deployment PR (`type: deployment`) — review-pr does not apply."
+Checked after all preconditions have passed. They look at the content of the PR, not at the environment, using `<pr>` and `<pr-dir>/body.txt` from Precondition 3.
 
 **Gate 3 — File risk section**
 

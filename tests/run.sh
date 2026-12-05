@@ -37,6 +37,8 @@
 #       contract.sh: require_repo, load_preflight, the skill named in messages
 #   pr-refs.sh
 #       pr-refs.sh: PR head and base fetch, merge base, force-push, odd branch names
+#   pr-data.sh: gate
+#       pr-data.sh gate: the verdict, message and warning for a fetched PR
 #   skills: the PR skills call their scripts and agree with each other
 #       the skills call their scripts, shared rules are equal in both, READMEs and manifests agree
 #   skills: manual-only, so the model never starts them from a loose description match
@@ -2166,6 +2168,80 @@ expect_error "pr-refs/usage: no arguments" 2 usage false
 run_plain "$refs_script" a b
 expect_error "pr-refs/usage: two arguments" 2 usage false
 
+# ---- pr-data.sh: gate ----
+# The verdict is on stdout with exit 0 (a skip is not a failure); the texts are the ones the skill printed before they moved here.
+
+# run_gate <jq-edit-of-pr-base> [username]: a folder with the PR (pr-base.json plus sameRepo true and isDeployment false, then the edit)
+# and a preflight.json with repoUrl and username (no username key when the argument is the word none); runs pr-data.sh gate on it
+run_gate() {
+  local edit=$1 username=${2:-john doe} dir
+  dir=$(new_work)
+  jq ". + {sameRepo: true, isDeployment: false} | $edit" "$fixtures/gh/pr-base.json" > "$dir/pr.json"
+  if [[ $username != none ]]; then
+    jq --arg u "$username" '. + {username: $u}' "$dir/preflight.json" > "$dir/p.tmp" && mv "$dir/p.tmp" "$dir/preflight.json"
+  fi
+  GATE_DIR=$dir
+  run_stub "$(new_stub)" "$script" gate "$dir"
+  return 0
+}
+
+# expect_gate <name> <verdict> <message> <warning>: the last gate run printed exactly this (an empty text means null)
+expect_gate() {
+  local name=$1 verdict=$2 message=$3 warning=$4 want
+  want=$(jq -nc --arg v "$verdict" --arg m "$message" --arg w "$warning" \
+    '{verdict: $v, message: (if $m == "" then null else $m end), warning: (if $w == "" then null else $w end)}')
+  expect_jq "gate/$name" '. == $want' --argjson want "$want"
+  return 0
+}
+
+gate_origin='PR `https://github.example.local/o/r/pull/7` is not in this repo'"'"'s `origin` `https://github.example.local/o/r`. Run `/review-pr` from a clone of the target repo instead.'
+gate_draft='PR `7` is still a draft — mark it ready for review, then re-run `/review-pr`.'
+gate_fork='PR `7` comes from a fork — review-pr does not support PRs from forks yet.'
+gate_deploy='PR `7` is a deployment PR (`type: deployment`) — review-pr does not apply.'
+gate_author='Warning: you authored PR `7`. review-pr is meant as an independent second look (four-eyes principle).'
+
+run_gate '.'
+expect_gate "an open PR passes" ok "" ""
+run_gate '.sameRepo = false'
+expect_gate "a PR of another repository stops" stop "$gate_origin" ""
+run_gate '.state = "CLOSED"'
+expect_gate "a closed PR stops" stop 'PR `7` is `CLOSED` — review-pr only reviews open PRs.' ""
+run_gate '.state = "MERGED"'
+expect_gate "a merged PR stops" stop 'PR `7` is `MERGED` — review-pr only reviews open PRs.' ""
+run_gate '.isDraft = true'
+expect_gate "a draft stops" stop "$gate_draft" ""
+run_gate '.isCrossRepository = true'
+expect_gate "a fork stops" stop "$gate_fork" ""
+run_gate '.isDraft = true | .isCrossRepository = true'
+expect_gate "a fork that is also a draft gives the draft message" stop "$gate_draft" ""
+run_gate '.sameRepo = false | .state = "CLOSED"'
+expect_gate "another repository wins over a closed PR" stop "$gate_origin" ""
+run_gate '.author.login = "John-Doe"' john-doe
+expect_gate "the author warning ignores case" ok "" "$gate_author"
+run_gate '.author.login = "John-Doe" | .isDeployment = true' john-doe
+expect_gate "a deployment PR of the author skips and keeps the warning" skip "$gate_deploy" "$gate_author"
+run_gate '.isDeployment = true'
+expect_gate "a deployment PR skips" skip "$gate_deploy" ""
+run_gate '.author.login = "john-doe" | .isDraft = true' john-doe
+expect_gate "a stop carries no warning" stop "$gate_draft" ""
+run_gate '.author = null'
+expect_gate "a PR without an author passes without a warning" ok "" ""
+run_gate '.author.login = ""' none
+expect_gate "no username and an empty login give no warning" ok "" ""
+run_gate '.sameRepo = false | .url = "https://github.example.local/o/r2/pull/7$(touch '"$tmp"'/gate-pwned)"'
+expect_jq "gate/shell syntax in the PR URL stays text" '.message | contains("$(touch ")'
+expect_absent "gate/shell syntax in the PR URL runs nothing" "$tmp/gate-pwned"
+
+dir=$(new_work)
+run_stub "$(new_stub)" "$script" gate "$dir"
+expect_error "gate/no pr.json" 1 other false
+dir=$(mktemp -d "$tmp/work-XXXXXX")
+cp "$fixtures/gh/pr-base.json" "$dir/pr.json"
+run_stub "$(new_stub)" "$script" gate "$dir"
+expect_error "gate/no preflight.json" 1 other false
+run_stub "$(new_stub)" "$script" gate
+expect_error "gate/usage: no folder" 2 usage false
+
 # ---- skills: the PR skills call their scripts and agree with each other ----
 # The wording of the skills is free to change. Checked here: each skill calls its scripts and a rule that both skills share is the same line in both
 # (compared with each other, never with a copy in this file).
@@ -2233,7 +2309,7 @@ expect_calls "skills/create-pr calls its scripts" "$create_skill" \
   'scripts/pr-data.sh" links issue' 'scripts/pr-data.sh" links alert' 'scripts/pr-create.sh" labels' 'scripts/pr-create.sh" check-labels' 'scripts/pr-body-check.sh"' 'scripts/pr-create.sh" create' \
   'references/pr-body.md'
 expect_calls "skills/review-pr calls its scripts" "$review_skill" \
-  'scripts/preflight.sh" review-pr origin' 'scripts/pr-data.sh" pr' 'scripts/pr-data.sh" issue' 'scripts/pr-data.sh" ci' 'scripts/pr-data.sh" feedback' \
+  'scripts/preflight.sh" review-pr origin' 'scripts/pr-data.sh" pr' 'scripts/pr-data.sh" gate' 'scripts/pr-data.sh" issue' 'scripts/pr-data.sh" ci' 'scripts/pr-data.sh" feedback' \
   'scripts/pr-refs.sh"' 'scripts/pr-body-parse.jq"'
 
 # every reference that a skill names exists

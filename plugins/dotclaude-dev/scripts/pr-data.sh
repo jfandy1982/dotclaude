@@ -18,6 +18,12 @@
 #       status "none" (N/A), "invalid" (anything else than numbers, or only zeros) or "ok";
 #       items [{number, state, title, open}] (title: the issue title, for an alert its rule id; open: issue OPEN, alert open);
 #       notFound [number]: numbers GitHub does not have (not_found of that call). Any other failure ends the script as usual.
+#   pr-data.sh gate <pr-dir>
+#       reads <pr-dir>/pr.json (after pr) and the repository URL and login of <pr-dir>/preflight.json and prints one line
+#       {verdict, message, warning}, exit 0 in every case: a verdict is not a failure, so contract.sh gets no new error class.
+#       verdict "stop" (not in this repository, not OPEN, a draft, from a fork; checked in this order, a stop carries no warning),
+#       "skip" (a deployment PR) or "ok"; message the text to print for stop and skip, else null;
+#       warning the line for a PR authored by the user running the skill (login equal ignoring case), else null.
 #   pr-data.sh ci <pr-dir>
 #       reads <pr-dir>/pr.json, prints {passed, failed, pending}
 #   pr-data.sh feedback <pr-number> <pr-dir>
@@ -28,7 +34,7 @@
 set -u -o pipefail
 
 SCRIPT="pr-data.sh"
-SUBCOMMANDS='pr|issue|alert|links|ci|feedback'
+SUBCOMMANDS='pr|issue|alert|links|gate|ci|feedback'
 # shellcheck source=contract.sh
 source "$(dirname "${BASH_SOURCE[0]}")/contract.sh"
 
@@ -153,6 +159,35 @@ cmd_links() {
   return 0
 }
 
+cmd_gate() {
+  local dir=$1 username
+  load_preflight "$dir"
+  require_pr_json "$dir" "gate"
+  username=$(jq -r '.username // ""' "$dir/preflight.json" 2> /dev/null) || die "gate" "Cannot read $dir/preflight.json."
+  # \u0027 is the apostrophe of "repo's": the program is in single quotes
+  jq -c --arg repo "$REPO_URL" --arg username "$username" '
+    def stop($m): {verdict: "stop", message: $m, warning: null};
+    (.number | @text) as $n
+    | if .sameRepo != true then
+        stop("PR `\(.url)` is not in this repo\u0027s `origin` `\($repo)`. Run `/review-pr` from a clone of the target repo instead.")
+      elif .state != "OPEN" then
+        stop("PR `\($n)` is `\(.state)` — review-pr only reviews open PRs.")
+      elif .isDraft == true then
+        stop("PR `\($n)` is still a draft — mark it ready for review, then re-run `/review-pr`.")
+      elif .isCrossRepository == true then
+        stop("PR `\($n)` comes from a fork — review-pr does not support PRs from forks yet.")
+      else
+        ((.author.login // "") as $login
+          | if $username != "" and $login != "" and ($login | ascii_downcase) == ($username | ascii_downcase)
+            then "Warning: you authored PR `\($n)`. review-pr is meant as an independent second look (four-eyes principle)."
+            else null end) as $warning
+        | if .isDeployment == true
+          then {verdict: "skip", message: "PR `\($n)` is a deployment PR (`type: deployment`) — review-pr does not apply.", warning: $warning}
+          else {verdict: "ok", message: null, warning: $warning} end
+      end' "$dir/pr.json" 2> /dev/null || die "gate" "Cannot read the PR data in $dir/pr.json."
+  return 0
+}
+
 cmd_ci() {
   local dir=$1
   require_pr_json "$dir" "CI status"
@@ -197,6 +232,7 @@ main() {
     issue) [[ $# -eq 2 ]] || usage; cmd_issue "$@" ;;
     alert) [[ $# -eq 2 ]] || usage; cmd_alert "$@" ;;
     links) [[ $# -eq 2 ]] || usage; cmd_links "$@" ;;
+    gate) [[ $# -eq 1 ]] || usage; cmd_gate "$@" ;;
     ci) [[ $# -eq 1 ]] || usage; cmd_ci "$@" ;;
     feedback) [[ $# -eq 2 ]] || usage; cmd_feedback "$@" ;;
     *) usage ;;
