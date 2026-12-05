@@ -4,6 +4,8 @@
 #   pr-data.sh pr <pr-dir>
 #       the PR number or URL as the user typed it is in <pr-dir>/pr-arg.txt (written by the skill, never put into a command: it can
 #       hold quotes and backticks); a number or a URL (http:// or https://, the scheme in any case, no spaces), anything else is a usage error;
+#       a URL must have the shape https://<host>/<owner>/<repo>/pull/<number> (or /issues/<number>, anything after the number is ignored),
+#       otherwise the script stops with a message that names the shape;
 #       one gh pr view with all PR fields (including CI rollup, comments, reviews). When it says not found, the issues endpoint tells
 #       what the number is: an issue stops with "#N is an issue, not a PR", a PR (for example given as an /issues/ URL) is fetched with its
 #       pull URL; anything else keeps the not found error. A second call (gh api, only when the PR is on
@@ -73,7 +75,7 @@ issue_or_pr() {
 }
 
 cmd_pr() {
-  local dir=$1 pr_arg scheme json body repo_path number base pr_host fields code kind
+  local dir=$1 pr_arg scheme url_re json body repo_path number base pr_host fields code kind
   load_preflight "$dir"
   [[ -f $dir/pr-arg.txt ]] || die "pr-arg.txt" "Folder $dir has no pr-arg.txt. Write the PR number or URL first."
   pr_arg=$(sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' "$dir/pr-arg.txt" 2> /dev/null) || die "pr-arg.txt" "Cannot read $dir/pr-arg.txt."
@@ -83,7 +85,13 @@ cmd_pr() {
     pr_arg=$(printf '%s' "$scheme" | tr "$UPPER" "$LOWER")://${pr_arg#*://}
   fi
   # only a number or a URL: anything else (--web, a branch name, #42) would reach gh as a flag or a different lookup
-  [[ $pr_arg =~ ^[0-9]+$ || $pr_arg =~ ^https?://[^[:space:]]+$ ]] || usage
+  if [[ ! $pr_arg =~ ^[0-9]+$ ]]; then
+    [[ $pr_arg =~ ^https?://[^[:space:]]+$ ]] || usage
+    # a URL of a PR (or of an issue, see issue_or_pr): https://<host>/<owner>/<repo>/pull/<number>; the owner is a user or an organization
+    url_re='^https?://[^/[:space:]]+/[^/[:space:]]+/[^/[:space:]]+/(pull|issues)/[0-9]+([/?#].*)?$'
+    [[ $pr_arg =~ $url_re ]] ||
+      die "PR $pr_arg" "$pr_arg is not the URL of a PR. Expected https://<host>/<owner>/<repo>/pull/<number>, or just the PR number, then $(rerun)."
+  fi
   fields=number,url,title,body,labels,files,author,state,isDraft,isCrossRepository,baseRefName,headRefName,headRefOid,additions,deletions,changedFiles,statusCheckRollup,comments,reviews
   code=0
   OUT=$(gh pr view "$pr_arg" --repo "$REPO_URL" --json "$fields" 2> "$ERR_FILE") || code=$?

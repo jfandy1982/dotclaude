@@ -831,6 +831,21 @@ cp "$fixtures/gh/pulls.json" "$stub/api-pulls.out"
 run_pr "$stub" 7
 expect_no_call "pr/a PR that exists makes no issues call" "$stub" "issues/"
 
+# a URL must have the shape https://<host>/<owner>/<repo>/pull/<number> (or /issues/<number>); the owner may be an organization
+for bad_shape in 'https://github.example.local/o/r/pulls/28' 'https://github.example.local/o/r' 'https://github.example.local/pull/7' 'https://github.example.local/o/r/pull/abc' 'https://github.example.local/o/r/commit/7'; do
+  shape_stub=$(new_stub)
+  run_pr "$shape_stub" "$bad_shape"
+  expect_error_text "pr/'$bad_shape' is not the URL of a PR" 1 other false "is not the URL of a PR. Expected https://<host>/<owner>/<repo>/pull/<number>"
+  [[ ! -f $shape_stub/calls.log ]] || report "pr/a URL of the wrong shape never reaches gh" fail "$(cat "$shape_stub/calls.log")"
+done
+for good_shape in 'https://github.example.local/my-org/r/pull/7' 'https://github.example.local/o/r/pull/7/files' 'https://github.example.local/o/r/pull/7#issuecomment-1' 'https://github.example.local/o/r/pull/7?diff=split'; do
+  shape_stub=$(new_stub)
+  cp "$fixtures/gh/pr-base.json" "$shape_stub/pr-view.out"
+  cp "$fixtures/gh/pulls.json" "$shape_stub/api-pulls.out"
+  run_pr "$shape_stub" "$good_shape"
+  [[ $DATA_CODE -eq 0 ]] && report "pr/'$good_shape' has the shape of a PR URL" ok || report "pr/'$good_shape' has the shape of a PR URL" fail "$(cat "$tmp/data.err")"
+done
+
 # a number and a PR URL are the two accepted forms
 for good_pr_arg in 7 https://github.example.local/o/r/pull/7; do
   good_stub=$(new_stub)
