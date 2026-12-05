@@ -4,12 +4,14 @@
 #       prints the extra line of the confirmation of a resumed worktree, or nothing:
 #       "Nothing new since the last review." (same commit), "1 new commit since the last review." or
 #       "<n> new commits since the last review." (previous-head is part of head), or the force-push line
-#       (previous-head is not part of head). Any other result of git (a commit that is not in the repository) prints nothing.
+#       (previous-head is not part of head). When git cannot compare the two (a commit that is not in the repository), it prints
+#       "Could not compare with the last reviewed commit." so a failed comparison is not mistaken for "nothing new".
 #   review-worktree.sh check-clean [<head>]
 #       prints {ok, problems}: ok is true when there is no problem. Problems are the lines of `git status --porcelain`,
 #       "state unknown" texts when git fails (also outside a repository), and, when <head> is given, a HEAD that is not <head>.
-# Both exit 0 whatever they find: an unknown state is a result the user is asked about, not an error. A wrong argument
-# (a commit id that is not 40 to 64 hex digits, a wrong number of arguments) is a usage error, exit 2.
+# Both exit 0 whatever they find about the worktree: an unknown state is a result the user is asked about, not an error.
+# Other failures follow the contract in contract.sh: a wrong argument (a commit id that is not 40 to 64 hex digits, a wrong
+# number of arguments) is a usage error, exit 2; a temporary folder that cannot be created, or jq missing, is exit 1.
 # Portable to bash 3.2 and BSD tools (macOS): no GNU-only options.
 set -u -o pipefail
 
@@ -26,7 +28,7 @@ commit_id() {
 }
 
 cmd_resume_line() {
-  local previous=$1 head=$2 code count
+  local previous=$1 head=$2 code count not_compared="Could not compare with the last reviewed commit."
   commit_id "$previous" && commit_id "$head" || usage
   if [[ $previous == "$head" ]]; then
     echo "Nothing new since the last review."
@@ -39,8 +41,8 @@ cmd_resume_line() {
   fi
   case $code in
     0)
-      count=$(git rev-list --count "$previous..$head" 2> /dev/null) || return 0
-      [[ $count =~ ^[0-9]+$ ]] || return 0
+      count=$(git rev-list --count "$previous..$head" 2> /dev/null) || count=""
+      [[ $count =~ ^[0-9]+$ ]] || { echo "$not_compared"; return 0; }
       if [[ $count -eq 1 ]]; then
         echo "1 new commit since the last review."
       else
@@ -48,7 +50,7 @@ cmd_resume_line() {
       fi
       ;;
     1) echo "The PR was force-pushed: the previously reviewed commit is no longer part of it." ;;
-    *) ;;
+    *) echo "$not_compared" ;;
   esac
   return 0
 }

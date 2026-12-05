@@ -9,7 +9,7 @@
 #       reads the label names (one per line) from <pr-dir>/labels.txt and prints {unknown, noType, conflicts}:
 #       unknown: the names that <pr-dir>/labels.json does not have;
 #       noType: true when labels.json is a taxonomy (has type: or aspect: labels) and no known selected label starts with "type:";
-#       conflicts: the other known type: labels when "type: deployment" is selected too, else [].
+#       conflicts: the other known type: labels (each once) when "type: deployment" is selected too, else [].
 #       noType and conflicts look at the known names only. A label name is never typed into a command: GitHub allows any character in it.
 #   pr-create.sh create <pr-dir> <yes|no>
 #       reads <pr-dir>/title.txt, <pr-dir>/body.txt and the labels from <pr-dir>/labels.txt (none when the file is
@@ -42,8 +42,8 @@ unknown_labels() {
   local dir=$1
   [[ -f $dir/labels.json ]] || die "labels.json" "Folder $dir has no labels.json. Run pr-create.sh labels first."
   jq -Rnc --slurpfile all "$dir/labels.json" \
-    '[inputs | select(length > 0)] | map(select(. as $name | ($all[0] | any(.name == $name)) | not))' "$dir/labels.txt" 2> /dev/null ||
-    die "labels.txt" "Cannot read the labels in $dir/labels.txt."
+    '[inputs | sub("\r$"; "") | select(length > 0)] | map(select(. as $name | ($all[0] | any(.name == $name)) | not))' "$dir/labels.txt" 2> /dev/null ||
+    die "labels" "Cannot read the labels in $dir/labels.txt or $dir/labels.json."
   return 0
 }
 
@@ -52,11 +52,11 @@ cmd_check_labels() {
   [[ -f $dir/labels.txt ]] || die "labels.txt" "Folder $dir has no labels.txt. Write the labels first."
   unknown=$(unknown_labels "$dir") || exit $?
   jq -Rnc --slurpfile all "$dir/labels.json" --argjson unknown "$unknown" '
-    ([inputs | select(length > 0)] - $unknown | map(select(startswith("type:")))) as $types
+    ([inputs | sub("\r$"; "") | select(length > 0)] - $unknown | map(select(startswith("type:")))) as $types
     | {unknown: $unknown,
        noType: (($all[0] | any(.name | startswith("type:") or startswith("aspect:"))) and ($types | length) == 0),
-       conflicts: (if any($types[]; . == "type: deployment") then [$types[] | select(. != "type: deployment")] else [] end)}' "$dir/labels.txt" 2> /dev/null ||
-    die "labels.txt" "Cannot read the labels in $dir/labels.txt."
+       conflicts: (if any($types[]; . == "type: deployment") then ([$types[] | select(. != "type: deployment")] | unique) else [] end)}' "$dir/labels.txt" 2> /dev/null ||
+    die "labels" "Cannot read the labels in $dir/labels.txt or $dir/labels.json."
   return 0
 }
 
@@ -76,6 +76,7 @@ cmd_create() {
     unknown=$(unknown_labels "$dir") || exit $?
     [[ $unknown == '[]' ]] || die "labels" "These labels are not in $dir/labels.json: $unknown. Correct the labels first."
     while IFS= read -r label; do
+      label=${label%$'\r'}
       [[ -z $label ]] || args+=(--label "$label")
     done < "$dir/labels.txt"
   fi

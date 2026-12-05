@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs the script tests of plugins/dotclaude-dev/scripts. Usage: bash tests/run.sh
+# Runs the tests of the scripts of plugins/dotclaude-dev and checks that the skills agree with them. Usage: bash tests/run.sh
 # Portable to bash 3.2 and BSD tools (macOS): no GNU-only options.
 
 set -u
@@ -93,11 +93,11 @@ expect_absent() {
   return 0
 }
 
-# expect_jq <name> <jq-filter> [jq-options...]: the last run succeeded and the filter is true on its stdout
+# expect_jq <name> <jq-filter> [jq-options...]: the last run succeeded, printed exactly one line on stdout and nothing on stderr, and the filter is true on it
 expect_jq() {
   local name=$1 filter=$2
   shift 2
-  if [[ $DATA_CODE -eq 0 ]] && jq -e "$@" "$filter" "$tmp/data.out" > /dev/null 2>&1; then
+  if [[ $DATA_CODE -eq 0 && $(wc -l < "$tmp/data.out" | tr -d ' ') -eq 1 && ! -s "$tmp/data.err" ]] && jq -e "$@" "$filter" "$tmp/data.out" > /dev/null 2>&1; then
     report "$name" ok
   else
     report "$name" fail "exit $DATA_CODE; stdout: $(cat "$tmp/data.out"); stderr: $(cat "$tmp/data.err")"
@@ -325,7 +325,7 @@ jq -Rs --arg n 7 -f "$root/plugins/dotclaude-dev/scripts/worktree-state.jq" "$tm
 printf '%s\n' '{"resumed":false,"prune":false,"path":null,"previousHead":null}' > "$tmp/wt-expected.json"
 check "worktree/empty input" "$tmp/wt-actual.json" "$tmp/wt-expected.json"
 
-# ---- pr-data.sh: pr and refs ----
+# ---- pr-data.sh: pr ----
 
 stub=$(new_stub)
 cp "$fixtures/gh/pr-base.json" "$stub/pr-view.out"
@@ -367,7 +367,7 @@ run_pr "$stub" 7
 expect_error_text "pr/an answer without labels is refused, nothing written" 1 other false "Cannot read the PR data"
 [[ ! -e $PR_DIR/pr.json ]] && report "pr/an answer without labels writes no pr.json" ok || report "pr/an answer without labels writes no pr.json" fail "pr.json exists"
 
-# ---- pr-data.sh: issue, ci, feedback ----
+# ---- pr-data.sh: issue, alert, links, ci, feedback ----
 
 stub=$(new_stub)
 printf '%s\n' '{"number":12,"title":"Sample","state":"OPEN","body":"b","labels":[]}' > "$stub/issue-view.out"
@@ -516,6 +516,19 @@ fail_stub "$stub" issue-view 4 "authentication required"
 run_links "$stub" issue '9'
 expect_error "links/issue: another failure than not found is passed on" 10 auth false
 
+# a mix: the numbers that exist are items, the others are collected, and the loop goes on after a not found
+stub=$(new_stub)
+cp "$tmp/links-issue-open.json" "$stub/issue-view-12.out"
+fail_stub "$stub" issue-view-9 1 "GraphQL: Could not resolve to an issue or pull request with the number of 9."
+run_links "$stub" issue '12, 9'
+expect_links "links/issue: found and not found numbers in one answer" '.status == "ok" and (.items | map(.number)) == [12] and .notFound == [9]'
+# a hard failure after a found number ends the run: nothing on stdout, the class of the failure
+stub=$(new_stub)
+cp "$tmp/links-issue-open.json" "$stub/issue-view-12.out"
+fail_stub "$stub" issue-view-13 4 "authentication required"
+run_links "$stub" issue '12, 13'
+expect_error "links/issue: a hard failure after a found number is passed on" 10 auth false
+
 # alerts: the rule id is the title, state open is open, every other state is not
 stub=$(new_stub)
 cp "$fixtures/gh/alert-open.json" "$stub/api-alerts.out"
@@ -525,6 +538,10 @@ stub=$(new_stub)
 cp "$fixtures/gh/alert-fixed.json" "$stub/api-alerts.out"
 run_links "$stub" alert '4'
 expect_links "links/alert: a fixed alert is not open" '.items[0].open == false and .items[0].state == "fixed"'
+stub=$(new_stub)
+fail_stub "$stub" api-alerts 1 "gh: Not Found (HTTP 404)"
+run_links "$stub" alert '3'
+expect_links "links/alert: an alert GitHub does not have is collected" '. == {status: "ok", items: [], notFound: [3]}'
 
 # usage: another kind, no answer file, wrong argument count
 stub=$(new_stub)
@@ -719,13 +736,19 @@ run_pr "$inj_stub" 'https://github.example.local/o/r/pull/7?x=$(touch${IFS}'"$tm
 expect_call "pr/command syntax in the PR URL reaches gh as one argument" "$inj_stub" 'pr view https://github.example.local/o/r/pull/7?x=$(touch${IFS}'
 expect_absent "pr/command syntax in the PR URL ran nothing" "$tmp/pr-pwned"
 expect_absent "pr/backticks in the PR URL ran nothing" "$tmp/pr-pwned2"
-for bad_pr_text in 'https://github.example.local/o/r/pull/7 --web' $'7\n8' $'https://github.example.local/o/r/pull/7\n--web'; do
+for bad_pr_text in 'http://' 'https://' 'https://github.example.local/o/r/pull/7 --web' $'7\n8' $'https://github.example.local/o/r/pull/7\n--web'; do
   bad_stub=$(new_stub)
   run_pr "$bad_stub" "$bad_pr_text"
   expect_error "usage/pr argument with a space or a second line is refused" 2 usage false
 done
 run_pr "$inj_stub" '  7  '
 [[ $DATA_CODE -eq 0 ]] && report "pr/spaces around the number are ignored" ok || report "pr/spaces around the number are ignored" fail "$(cat "$tmp/data.err")"
+expect_call "pr/the number reaches gh without the spaces" "$inj_stub" "pr view 7 --repo"
+crlf_stub=$(new_stub)
+cp "$fixtures/gh/pr-base.json" "$crlf_stub/pr-view.out"
+cp "$fixtures/gh/pulls.json" "$crlf_stub/api-pulls.out"
+run_pr "$crlf_stub" $'7\r'
+expect_call "pr/a number with a Windows line ending reaches gh as 7" "$crlf_stub" "pr view 7 --repo"
 # a file that cannot be read is reported as that, not as a wrong argument or an invalid answer (root ignores permissions: skipped there)
 unreadable_dir=$(new_work)
 printf '7' > "$unreadable_dir/pr-arg.txt"
@@ -744,6 +767,13 @@ NO_ARG_STUB=$(new_stub)
 no_arg_dir=$(new_work)
 run_stub "$NO_ARG_STUB" "$script" pr "$no_arg_dir"
 expect_error "pr/no pr-arg.txt" 1 other false
+
+# the scheme of a URL may be upper case: gh gets it in lower case, the rest of the URL as typed
+upper_stub=$(new_stub)
+cp "$fixtures/gh/pr-base.json" "$upper_stub/pr-view.out"
+cp "$fixtures/gh/pulls.json" "$upper_stub/api-pulls.out"
+run_pr "$upper_stub" 'HTTPS://github.example.local/O/r/pull/7'
+expect_call "pr/an upper-case scheme reaches gh in lower case, the path as typed" "$upper_stub" 'pr view https://github.example.local/O/r/pull/7 --repo'
 
 # a number and a PR URL are the two accepted forms
 for good_pr_arg in 7 https://github.example.local/o/r/pull/7; do
@@ -786,6 +816,8 @@ for odd_host in 'x$(touch '"$tmp"'/host-pwned).example.com' 'x`id`.example.com' 
   expect_error "remote-host/a host with shell characters is refused: $odd_host" 1 other false
 done
 expect_absent "remote-host/nothing ran for the host" "$tmp/host-pwned"
+run_plain "$host_script" --url "https://[::1]/o/r"
+expect_error "remote-host/an IPv6 host is refused (hosts are DNS names)" 1 other false
 run_plain "$host_script"
 expect_error "remote-host/no arguments" 2 usage false
 
@@ -868,6 +900,11 @@ stub=$(new_stub)
 printf '%s\n' 'we$(ird) `name`' > "$work/labels.txt"
 run_stub "$stub" "$create_script" create "$work" no
 expect_call "create/a label name with shell characters is one argument" "$stub" '--label we$(ird) `name`'
+# Windows line endings in labels.txt (a hand-edited file) give the same label flags
+stub=$(new_stub)
+printf '%s\r\n%s\r\n' "$label_bug" 'aspect: ui' > "$work/labels.txt"
+run_stub "$stub" "$create_script" create "$work" no
+expect_call "create/CRLF line endings in labels.txt give clean label flags" "$stub" "--label $label_bug --label aspect: ui"
 # a name that labels.json lacks stops the run before gh is called
 stub=$(new_stub)
 printf '%s\n' "$label_bug" 'no-such-label' > "$work/labels.txt"
@@ -921,6 +958,17 @@ expect_label_checks "an aspect: label alone has no type" '{"unknown":[],"noType"
 expect_label_checks "no label at all has no type in a taxonomy" '{"unknown":[],"noType":true,"conflicts":[]}'
 expect_label_checks "deployment alone is no conflict" '{"unknown":[],"noType":false,"conflicts":[]}' "type: deployment"
 expect_label_checks "deployment with another type is a conflict" '{"unknown":[],"noType":false,"conflicts":["type: bug","type: enhancement"]}' "type: deployment" "type: bug" "type: enhancement"
+expect_label_checks "a type label selected twice is one conflict" '{"unknown":[],"noType":false,"conflicts":["type: bug"]}' "type: deployment" "type: bug" "type: bug"
+# a labels.txt with Windows line endings (a hand-edited file) holds the same names
+printf 'type: deployment\r\ntype: bug\r\n' > "$ck_dir/labels.txt"
+run_plain "$create_script" check-labels "$ck_dir"
+expect_jq "check-labels/CRLF line endings do not make names unknown" '. == {unknown: [], noType: false, conflicts: ["type: bug"]}'
+# a corrupt labels.json is a read error that names both files, and create refuses it too
+printf '%s\n' 'not json' > "$ck_dir/labels.json"
+printf '%s\n' "type: bug" > "$ck_dir/labels.txt"
+run_plain "$create_script" check-labels "$ck_dir"
+expect_error_text "check-labels/a corrupt labels.json is a read error naming both files" 1 other false "labels.txt or $ck_dir/labels.json"
+printf '%s\n' '[{"name":"type: bug"},{"name":"type: enhancement"},{"name":"type: deployment"},{"name":"aspect: ui"}]' > "$ck_dir/labels.json"
 expect_label_checks "an unknown type label does not count" '{"unknown":["type: nope"],"noType":true,"conflicts":[]}' "type: nope" "aspect: ui"
 expect_label_checks "an unknown type label next to deployment is no conflict" '{"unknown":["type: nope"],"noType":false,"conflicts":[]}' "type: nope" "type: deployment"
 printf '%s\n' '[{"name":"bug"},{"name":"ui"}]' > "$ck_dir/labels.json"
@@ -2188,7 +2236,7 @@ run_plain "$refs_script" a b
 expect_error "pr-refs/usage: two arguments" 2 usage false
 
 # ---- pr-data.sh: gate ----
-# The verdict is on stdout with exit 0 (a skip is not a failure); the texts are the ones the skill printed before they moved here.
+# The verdict is on stdout with exit 0 (a skip is not a failure).
 
 # run_gate <jq-edit-of-pr-base> [username]: a folder with the PR (pr-base.json plus sameRepo true and isDeployment false, then the edit)
 # and a preflight.json with repoUrl and username (no username key when the argument is the word none); runs pr-data.sh gate on it
@@ -2233,6 +2281,14 @@ run_gate '.isDraft = true | .isCrossRepository = true'
 expect_gate "a fork that is also a draft gives the draft message" stop "$gate_draft" ""
 run_gate '.sameRepo = false | .state = "CLOSED"'
 expect_gate "another repository wins over a closed PR" stop "$gate_origin" ""
+run_gate 'del(.sameRepo)'
+expect_gate "a pr.json without sameRepo fails closed" stop "$gate_origin" ""
+run_gate '.sameRepo = false | .isDraft = true'
+expect_gate "another repository wins over a draft" stop "$gate_origin" ""
+run_gate '.state = "CLOSED" | .isDraft = true'
+expect_gate "a closed PR wins over a draft" stop 'PR `7` is `CLOSED` — review-pr only reviews open PRs.' ""
+run_gate '.state = "CLOSED" | .isCrossRepository = true'
+expect_gate "a closed PR wins over a fork" stop 'PR `7` is `CLOSED` — review-pr only reviews open PRs.' ""
 run_gate '.author.login = "John-Doe"' john-doe
 expect_gate "the author warning ignores case" ok "" "$gate_author"
 run_gate '.author.login = "John-Doe" | .isDeployment = true' john-doe
@@ -2252,6 +2308,10 @@ expect_absent "gate/shell syntax in the PR URL runs nothing" "$tmp/gate-pwned"
 dir=$(new_work)
 run_stub "$(new_stub)" "$script" gate "$dir"
 expect_error "gate/no pr.json" 1 other false
+dir=$(new_work)
+printf '%s\n' 'not json' > "$dir/pr.json"
+run_stub "$(new_stub)" "$script" gate "$dir"
+expect_error_text "gate/a pr.json that is not JSON" 1 other false "Cannot read the PR data"
 dir=$(mktemp -d "$tmp/work-XXXXXX")
 cp "$fixtures/gh/pr-base.json" "$dir/pr.json"
 run_stub "$(new_stub)" "$script" gate "$dir"
@@ -2323,7 +2383,7 @@ expect_wt_line "resume-line: the same commit" "$WT_C4" "$WT_C4" 'Nothing new sin
 expect_wt_line "resume-line: three new commits" "$WT_C1" "$WT_C4" '3 new commits since the last review.'
 expect_wt_line "resume-line: one new commit" "$WT_C1" "$WT_C2" '1 new commit since the last review.'
 expect_wt_line "resume-line: a force-push" "$WT_SIDE" "$WT_C4" 'The PR was force-pushed: the previously reviewed commit is no longer part of it.'
-expect_wt_line "resume-line: a commit that is not in the repository prints nothing" "$(printf 'a%.0s' $(seq 1 40))" "$WT_C4" ''
+expect_wt_line "resume-line: a commit that is not in the repository says it could not compare" "$(printf 'a%.0s' $(seq 1 40))" "$WT_C4" 'Could not compare with the last reviewed commit.'
 
 # expect_clean <name> <dir> <jq-filter> [head]: check-clean in the directory exits 0 and the filter holds for its output
 expect_clean() {
@@ -2347,6 +2407,16 @@ not_a_repo=$(mktemp -d "$tmp/wt-none-XXXXXX")
 expect_clean "check-clean: a directory that is not a repository is an unknown state" "$not_a_repo" '.ok == false and (.problems[0] | contains("unknown"))'
 STUB_GIT_FAIL="rev-parse HEAD" expect_clean "check-clean: a failing rev-parse is an unknown state" "$wt_repo" '.ok == false and (.problems[0] | contains("unknown"))' "$WT_C4"
 
+# a staged change and a file name with a space are reported by their names
+printf 'x\n' > "$wt_repo/staged.txt"
+git -C "$wt_repo" add staged.txt
+expect_clean "check-clean: a staged-only change" "$wt_repo" '.ok == false and (.problems[0] | contains("staged.txt"))'
+git -C "$wt_repo" reset -q
+rm "$wt_repo/staged.txt"
+printf 'x\n' > "$wt_repo/a b.txt"
+expect_clean "check-clean: a file name with a space" "$wt_repo" '.ok == false and (.problems[0] | contains("a b.txt"))'
+rm "$wt_repo/a b.txt"
+
 # a file name and an argument with shell syntax are data
 printf 'x\n' > "$wt_repo/"'x$(touch wt-pwned)'
 expect_clean "check-clean: a file name with shell syntax stays text" "$wt_repo" '.ok == false and (.problems[0] | contains("$(touch wt-pwned)"))'
@@ -2364,6 +2434,16 @@ PLAIN_DIR="$wt_repo" run_plain "$wt_script" check-clean not-a-hex
 expect_error "worktree-script/usage: check-clean with a bad id" 2 usage false
 PLAIN_DIR="$wt_repo" run_plain "$wt_script" check-clean "$WT_C4" extra
 expect_error "worktree-script/usage: check-clean with two arguments" 2 usage false
+PLAIN_DIR="$wt_repo" run_plain "$wt_script" check-clean ""
+expect_error "worktree-script/usage: check-clean with an empty id" 2 usage false
+PLAIN_DIR="$wt_repo" run_plain "$wt_script" check-clean "${WT_C4%?}"
+expect_error "worktree-script/usage: check-clean with a 39-character id" 2 usage false
+PLAIN_DIR="$wt_repo" run_plain "$wt_script" check-clean "$(printf '%s' "$WT_C4" | tr 'a-f' 'A-F')"
+expect_error "worktree-script/usage: check-clean with an upper-case id" 2 usage false
+PLAIN_DIR="$wt_repo" run_plain "$wt_script" resume-line "$WT_C1" xyz
+expect_error "worktree-script/usage: resume-line with a bad head" 2 usage false
+PLAIN_DIR="$wt_repo" run_plain "$wt_script" check-clean "$(printf 'a%.0s' $(seq 1 64))"
+expect_jq "worktree-script/check-clean: a 64-digit id (SHA-256) is a valid id" '.ok == false and (.problems[0] | startswith("HEAD is "))'
 PLAIN_DIR="$wt_repo" run_plain "$wt_script" nothing
 expect_error "worktree-script/usage: an unknown subcommand" 2 usage false
 PLAIN_DIR="$wt_repo" run_plain "$wt_script"
@@ -2416,7 +2496,6 @@ expect_same_line "skills: the rule for text from GitHub is the same in both skil
 expect_same_line "skills: the silence rule of the preconditions is the same in both skills" 'Run in order and stop on the first failure.'
 expect_same_line "skills: the failure rule for script calls (with the quoting rule) is the same in both skills" 'Non-zero exit → stop with the'
 expect_same_line "skills: the stop row of the vocabulary is the same in both skills" '| stop |'
-expect_same_line "skills: the skip row of the vocabulary is the same in both skills" '| skip |'
 expect_same_line "skills: the warning row of the vocabulary is the same in both skills" '| warning |'
 
 # no placeholder that is not a number stands unquoted in a command line

@@ -3,9 +3,10 @@
 # Host, repository URL and repository path come from <pr-dir>/preflight.json (written by preflight.sh).
 #   pr-data.sh pr <pr-dir>
 #       the PR number or URL as the user typed it is in <pr-dir>/pr-arg.txt (written by the skill, never put into a command: it can
-#       hold quotes and backticks); a number or a URL (http:// or https://, no spaces), anything else is a usage error;
-#       one gh pr view with all PR fields (including CI rollup, comments, reviews) plus the base commit;
-#       writes <pr-dir>/pr.json and <pr-dir>/body.txt, prints pr.json without the bulky fields
+#       hold quotes and backticks); a number or a URL (http:// or https://, the scheme in any case, no spaces), anything else is a usage error;
+#       one gh pr view with all PR fields (including CI rollup, comments, reviews); a second call (gh api, only when the PR is on
+#       the host of origin) reads the base commit. writes <pr-dir>/pr.json (the gh fields plus sameRepo, isDeployment and baseRefOid,
+#       which is null for a PR on another host) and <pr-dir>/body.txt, prints pr.json without the bulky fields
 #   pr-data.sh issue <issue-number> <pr-dir>
 #       writes <pr-dir>/issue-<issue-number>.json, prints "#<number> <title> (<STATE>)"
 #   pr-data.sh alert <alert-number> <pr-dir>
@@ -26,7 +27,7 @@
 #       "skip" (a deployment PR) or "ok"; message the text to print for stop and skip, else null;
 #       warning the line for a PR authored by the user running the skill (login equal ignoring case), else null.
 #   pr-data.sh ci <pr-dir>
-#       reads <pr-dir>/pr.json, prints {passed, failed, pending}
+#       reads <pr-dir>/pr.json, prints {passed: <count>, failed: [check names], pending: [check names]}
 #   pr-data.sh feedback <pr-number> <pr-dir>
 #       reads comments and reviews from <pr-dir>/pr.json, fetches the inline comments,
 #       writes <pr-dir>/feedback.json, prints the counts
@@ -47,12 +48,17 @@ require_pr_json() {
 }
 
 cmd_pr() {
-  local dir=$1 pr_arg json body repo_path number base pr_host
+  local dir=$1 pr_arg scheme json body repo_path number base pr_host
   load_preflight "$dir"
   [[ -f $dir/pr-arg.txt ]] || die "pr-arg.txt" "Folder $dir has no pr-arg.txt. Write the PR number or URL first."
   pr_arg=$(sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' "$dir/pr-arg.txt" 2> /dev/null) || die "pr-arg.txt" "Cannot read $dir/pr-arg.txt."
+  # the scheme of a URL is case-insensitive (HTTPS://...): gh gets it in lower case
+  scheme=${pr_arg%%://*}
+  if [[ $pr_arg == *://* && $scheme =~ ^[Hh][Tt][Tt][Pp][Ss]?$ ]]; then
+    pr_arg=$(printf '%s' "$scheme" | tr '[:upper:]' '[:lower:]')://${pr_arg#*://}
+  fi
   # only a number or a URL: anything else (--web, a branch name, #42) would reach gh as a flag or a different lookup
-  [[ $pr_arg =~ ^[0-9]+$ || $pr_arg =~ ^https?://[^[:space:]]*$ ]] || usage
+  [[ $pr_arg =~ ^[0-9]+$ || $pr_arg =~ ^https?://[^[:space:]]+$ ]] || usage
   run_gh "PR $pr_arg" pr view "$pr_arg" --repo "$REPO_URL" \
     --json number,url,title,body,labels,files,author,state,isDraft,isCrossRepository,baseRefName,headRefName,headRefOid,additions,deletions,changedFiles,statusCheckRollup,comments,reviews
   json=$OUT
@@ -139,7 +145,7 @@ cmd_links() {
     return 0
   fi
   stderr_file=$(mktemp "$TEMP_BASE/stderr-XXXXXX" 2> /dev/null) || die "$kind-answer.txt" "Cannot create a file in $TEMP_BASE."
-  # shortcut: one call after the other (the skill may have run them in parallel), a typical answer has one to three numbers
+  # shortcut: one call after the other, a typical answer has one to three numbers; run them in parallel if answers get long
   for number in $numbers; do
     code=0
     # a subshell: the cmd_ functions end with exit on failure, and not found (11) is handled below

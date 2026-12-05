@@ -179,7 +179,7 @@ From here on the session works inside the worktree. Every stop in 2c first calls
 
 **2c — Check out the PR head and confirm**
 
-Every stop below first calls `ExitWorktree` as described in 2b. If `<resumed>` is true, the worktree must be clean first:
+If `<resumed>` is true, the worktree must be clean first:
 
 ```bash
 bash "${CLAUDE_PLUGIN_ROOT}/scripts/review-worktree.sh" check-clean

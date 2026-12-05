@@ -15,7 +15,6 @@ argument-hint: '[--issue numbers-or-na] [--alert numbers-or-na]'
 | Word | Meaning |
 | --- | --- |
 | stop | End the run. Print only the message, as a blockquote. |
-| skip | End the run without an error (the PR is out of scope). Print only the message, as a blockquote. |
 | warning | Print one line that starts with "Warning: " and continue. |
 | note | Keep a line for the final preview and continue. |
 

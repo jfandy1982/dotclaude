@@ -1,4 +1,4 @@
-# Parses a PR body written by create-pr. Contract: references/pr-body.md.
+# Parses a PR body in the format of references/pr-body.md (written by create-pr, read by review-pr).
 # Input: the body as raw text (jq -Rs); CRLF is normalized first. Output: one JSON object (see contract).
 # shortcut: a heading inside a fenced code block is matched like any other, upgrade when a real body trips it.
 # jq 1.6 compatible: every `if` has an `else`, no builtin newer than 1.6 (own `strip`, not `trim`).
