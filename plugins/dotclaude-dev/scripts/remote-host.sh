@@ -36,7 +36,7 @@ main() {
   url=$(printf '%s\n' "$url" | sed -E 's#^([Hh][Tt][Tt][Pp][Ss]?://)[^/]*@#\1#')
   host=$(host_of "$url")
   # a relative path such as ../other.git has "." as its host; the doctor puts the host into a command, so only host characters pass
-  [[ $host =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]] || die "remote host" "Cannot read a host from the URL $url."
+  [[ $host =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "remote host" "Cannot read a host from the URL $url."
   [[ $count -eq 2 ]] || printf '%s\n' "$url"
   printf '%s\n' "$host"
   return 0

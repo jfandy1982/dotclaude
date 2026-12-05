@@ -147,25 +147,25 @@ new_work() {
 # run_data <stub-dir> <arguments...>: runs pr-data.sh with the fake gh; the word PR_DIR in the arguments becomes a fresh folder
 # with a seeded preflight.json (not when NO_PREFLIGHT is set), and a pr.json copied from SEED_PR_JSON when that is set
 run_data() {
-  local stub=$1 arg pr_text="" has_pr_text=false
+  local stub=$1 arg
   local -a args=()
   shift
-  # `pr <number-or-url> PR_DIR` as the tests write it: the PR argument goes to pr-arg.txt, the script gets only the folder
-  if [[ ${1:-} == pr && $# -eq 3 ]]; then
-    has_pr_text=true
-    pr_text=$2
-    set -- pr "$3"
-  fi
   PR_DIR=$(mktemp -d "$tmp/work-XXXXXX")
   [[ -n ${NO_PREFLIGHT:-} ]] || seed_preflight "$PR_DIR"
   [[ -z $SEED_PR_JSON ]] || cp "$SEED_PR_JSON" "$PR_DIR/pr.json"
   [[ -z ${ANSWER_FILE:-} ]] || printf '%s' "$ANSWER_TEXT" > "$PR_DIR/$ANSWER_FILE"
-  [[ $has_pr_text == false ]] || printf '%s' "$pr_text" > "$PR_DIR/pr-arg.txt"
   for arg in "$@"; do
     args+=("${arg//PR_DIR/$PR_DIR}")
   done
   DATA_CODE=0
   STUB_GH_DIR="$stub" bash "$script" "${args[@]}" > "$tmp/data.out" 2> "$tmp/data.err" < /dev/null || DATA_CODE=$?
+  return 0
+}
+
+# run_pr <stub-dir> <number-or-url>: run_data for `pr-data.sh pr`: the argument is written to pr-arg.txt of the fresh folder, the script gets only the folder
+run_pr() {
+  local stub=$1 text=$2
+  ANSWER_FILE="pr-arg.txt" ANSWER_TEXT=$text run_data "$stub" pr PR_DIR
   return 0
 }
 
@@ -269,7 +269,7 @@ pr_variant() {
   stub=$(new_stub)
   jq "$edit" "$fixtures/gh/pr-base.json" > "$stub/pr-view.out"
   cp "$fixtures/gh/pulls.json" "$stub/api-pulls.out"
-  run_data "$stub" pr 7 PR_DIR
+  run_pr "$stub" 7
   if [[ $DATA_CODE -eq 0 ]] && jq -e "$expr" "$PR_DIR/pr.json" > /dev/null; then
     report "pr/$name" ok
   else
@@ -329,7 +329,7 @@ check "worktree/empty input" "$tmp/wt-actual.json" "$tmp/wt-expected.json"
 stub=$(new_stub)
 cp "$fixtures/gh/pr-base.json" "$stub/pr-view.out"
 cp "$fixtures/gh/pulls.json" "$stub/api-pulls.out"
-run_data "$stub" pr 7 PR_DIR
+run_pr "$stub" 7
 check "pr/pr.json" "$PR_DIR/pr.json" "$fixtures/gh/pr-ok.json"
 jq 'del(.body, .files, .comments, .reviews, .statusCheckRollup)' "$fixtures/gh/pr-ok.json" > "$tmp/expected-stdout.json"
 check "pr/stdout leaves out the bulky fields" "$tmp/data.out" "$tmp/expected-stdout.json"
@@ -345,7 +345,7 @@ pr_variant "base commit comes from the REST answer" '.' '.baseRefOid == "base123
 stub=$(new_stub)
 jq '.url = "https://github.example.local/x/y/pull/7"' "$fixtures/gh/pr-base.json" > "$stub/pr-view.out"
 cp "$fixtures/gh/pulls.json" "$stub/api-pulls.out"
-run_data "$stub" pr 7 PR_DIR
+run_pr "$stub" 7
 if grep -q 'repos/x/y/pulls/7' "$stub/calls.log"; then
   report "pr/base commit is read from the repository of the PR URL" ok
 else
@@ -355,14 +355,14 @@ fi
 stub=$(new_stub)
 jq '.body = null' "$fixtures/gh/pr-base.json" > "$stub/pr-view.out"
 cp "$fixtures/gh/pulls.json" "$stub/api-pulls.out"
-run_data "$stub" pr 7 PR_DIR
+run_pr "$stub" 7
 expect_text "pr/null body gives an empty body.txt" "$PR_DIR/body.txt" ""
 
 # a PR answer without labels cannot be turned into the PR data: nothing is written
 stub=$(new_stub)
 jq 'del(.labels)' "$fixtures/gh/pr-base.json" > "$stub/pr-view.out"
 cp "$fixtures/gh/pulls.json" "$stub/api-pulls.out"
-run_data "$stub" pr 7 PR_DIR
+run_pr "$stub" 7
 expect_error_text "pr/an answer without labels is refused, nothing written" 1 other false "Cannot read the PR data"
 [[ ! -e $PR_DIR/pr.json ]] && report "pr/an answer without labels writes no pr.json" ok || report "pr/an answer without labels writes no pr.json" fail "pr.json exists"
 
@@ -617,7 +617,7 @@ EOF
 while IFS='|' read -r label gh_exit stderr_text want_exit error retryable; do
   stub=$(new_stub)
   fail_stub "$stub" pr-view "$gh_exit" "$stderr_text" '{"message":"error body"}'
-  run_data "$stub" pr 7 PR_DIR
+  run_pr "$stub" 7
   expect_error_empty "contract/$label" "$want_exit" "$error" "$retryable" "$PR_DIR"
 done << 'EOF'
 auth by gh exit code 4|4|authentication required|10|auth|false
@@ -642,7 +642,7 @@ EOF
 
 stub=$(new_stub)
 fail_stub "$stub" pr-view 1 "something odd happened"
-run_data "$stub" pr 7 PR_DIR
+run_pr "$stub" 7
 jq -e '.message | contains("something odd happened")' "$tmp/data.err" > /dev/null &&
   report "pr/unknown error shows the first line of gh" ok ||
   report "pr/unknown error shows the first line of gh" fail "$(cat "$tmp/data.err")"
@@ -651,20 +651,20 @@ jq -e '.message | contains("something odd happened")' "$tmp/data.err" > /dev/nul
 stub=$(new_stub)
 cp "$fixtures/gh/pr-base.json" "$stub/pr-view.out"
 fail_stub "$stub" api-pulls 1 "gh: Not Found (HTTP 404)" '{"message":"Not Found"}'
-run_data "$stub" pr 7 PR_DIR
+run_pr "$stub" 7
 expect_error_empty "pr/base commit call fails" 11 not_found false "$PR_DIR"
 
 # the base commit answer has no sha: the string "null" must not be stored as baseRefOid
 stub=$(new_stub)
 cp "$fixtures/gh/pr-base.json" "$stub/pr-view.out"
 printf '%s\n' '{"base":{}}' > "$stub/api-pulls.out"
-run_data "$stub" pr 7 PR_DIR
+run_pr "$stub" 7
 expect_error_empty "pr/an answer without a base commit" 1 other false "$PR_DIR"
 
 # a PR URL on another host than origin: no base commit call (it would ask the wrong host), baseRefOid is null, sameRepo false
 stub=$(new_stub)
 jq '.url = "https://other.example.org/x/y/pull/7"' "$fixtures/gh/pr-base.json" > "$stub/pr-view.out"
-run_data "$stub" pr 7 PR_DIR
+run_pr "$stub" 7
 expect_no_call "pr/another host: no base commit call" "$stub" "api"
 if jq -e '.baseRefOid == null and .sameRepo == false' "$PR_DIR/pr.json" > /dev/null 2>&1; then
   report "pr/another host: baseRefOid null, sameRepo false" ok
@@ -675,7 +675,7 @@ fi
 stub=$(new_stub)
 fail_stub "$stub" api-pulls 1 "error connecting to github.example.local"
 cp "$fixtures/gh/pr-base.json" "$stub/pr-view.out"
-run_data "$stub" pr 7 PR_DIR
+run_pr "$stub" 7
 expect_error "pr/network error on the base commit call" 13 network true
 
 stub=$(new_stub)
@@ -704,7 +704,7 @@ run_data "$stub" pr
 expect_error "usage/too few arguments" 2 usage false
 for bad_pr_arg in --web '#42' abc '' 'feature/x' '-1'; do
   bad_stub=$(new_stub)
-  run_data "$bad_stub" pr "$bad_pr_arg" PR_DIR
+  run_pr "$bad_stub" "$bad_pr_arg"
   expect_error "usage/pr argument '$bad_pr_arg' is neither a number nor a URL" 2 usage false
   [[ ! -f $bad_stub/calls.log ]] && report "usage/pr argument '$bad_pr_arg' never reaches gh" ok ||
     report "usage/pr argument '$bad_pr_arg' never reaches gh" fail "$(cat "$bad_stub/calls.log")"
@@ -713,16 +713,16 @@ done
 inj_stub=$(new_stub)
 cp "$fixtures/gh/pr-base.json" "$inj_stub/pr-view.out"
 cp "$fixtures/gh/pulls.json" "$inj_stub/api-pulls.out"
-run_data "$inj_stub" pr 'https://github.example.local/o/r/pull/7?x=$(touch${IFS}'"$tmp"'/pr-pwned)`touch${IFS}'"$tmp"'/pr-pwned2`' PR_DIR
+run_pr "$inj_stub" 'https://github.example.local/o/r/pull/7?x=$(touch${IFS}'"$tmp"'/pr-pwned)`touch${IFS}'"$tmp"'/pr-pwned2`'
 expect_call "pr/command syntax in the PR URL reaches gh as one argument" "$inj_stub" 'pr view https://github.example.local/o/r/pull/7?x=$(touch${IFS}'
 expect_absent "pr/command syntax in the PR URL ran nothing" "$tmp/pr-pwned"
 expect_absent "pr/backticks in the PR URL ran nothing" "$tmp/pr-pwned2"
 for bad_pr_text in 'https://github.example.local/o/r/pull/7 --web' $'7\n8' $'https://github.example.local/o/r/pull/7\n--web'; do
   bad_stub=$(new_stub)
-  run_data "$bad_stub" pr "$bad_pr_text" PR_DIR
+  run_pr "$bad_stub" "$bad_pr_text"
   expect_error "usage/pr argument with a space or a second line is refused" 2 usage false
 done
-run_data "$inj_stub" pr '  7  ' PR_DIR
+run_pr "$inj_stub" '  7  '
 [[ $DATA_CODE -eq 0 ]] && report "pr/spaces around the number are ignored" ok || report "pr/spaces around the number are ignored" fail "$(cat "$tmp/data.err")"
 NO_ARG_STUB=$(new_stub)
 no_arg_dir=$(new_work)
@@ -734,7 +734,7 @@ for good_pr_arg in 7 https://github.example.local/o/r/pull/7; do
   good_stub=$(new_stub)
   cp "$fixtures/gh/pr-base.json" "$good_stub/pr-view.out"
   cp "$fixtures/gh/pulls.json" "$good_stub/api-pulls.out"
-  run_data "$good_stub" pr "$good_pr_arg" PR_DIR
+  run_pr "$good_stub" "$good_pr_arg"
   [[ $DATA_CODE -eq 0 ]] && report "pr/argument '$good_pr_arg' is accepted" ok ||
     report "pr/argument '$good_pr_arg' is accepted" fail "exit $DATA_CODE: $(cat "$tmp/data.err")"
 done
@@ -753,6 +753,7 @@ while IFS='|' read -r url want; do
   expect_text "remote-host/$url" "$tmp/data.out" "$want"
 done << 'EOF'
 https://github.example.local/org/repo.git|github.example.local
+https://github_ent.corp.local/org/repo.git|github_ent.corp.local
 git@github.example.local:org/repo.git|github.example.local
 ssh://git@github.example.local:2222/org/repo.git|github.example.local
 https://user@github.example.local/org/repo|github.example.local
@@ -964,7 +965,7 @@ while IFS= read -r args; do
   NO_PREFLIGHT=1 run_data "$stub" $args
   expect_error_text "preflight.json/pr-data $args needs the file" 1 other false "Run preflight first"
 done << 'EOT'
-pr 7 PR_DIR
+pr PR_DIR
 issue 7 PR_DIR
 alert 7 PR_DIR
 feedback 7 PR_DIR
