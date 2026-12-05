@@ -17,6 +17,10 @@ failed=0
 SEED_PR_JSON=""
 # the contract wording of require_repo, checked in several sections
 not_in_repo="Not inside a git repository"
+# literals that several tests use
+label_bug='type: bug'
+label_ui='aspect: ui'
+not_json='not json'
 
 # The fake gh replaces the real one in every bash process started below
 source "$root/tests/stub/gh.sh"
@@ -422,7 +426,7 @@ run_data "$stub" alert 3 PR_DIR
 expect_error_empty "alert/code scanning not enabled is not_found, no body on stdout" 11 not_found false "$PR_DIR"
 
 stub=$(new_stub)
-printf '%s\n' 'not json' > "$stub/api-alerts.out"
+printf '%s\n' "$not_json" > "$stub/api-alerts.out"
 run_data "$stub" alert 3 PR_DIR
 expect_error_empty "alert/unreadable response" 1 other false "$PR_DIR"
 
@@ -855,7 +859,6 @@ fi
 # ---- pr-create.sh ----
 
 create_script="$root/plugins/dotclaude-dev/scripts/pr-create.sh"
-label_bug='type: bug'
 repo_url=https://github.example.local/o/r
 
 stub=$(new_stub)
@@ -884,11 +887,11 @@ work=$(new_work)
 printf '%s\n' "$title" > "$work/title.txt"
 printf '%s\n' 'body text' > "$work/body.txt"
 printf '%s\n' '[{"name":"type: bug"},{"name":"aspect: ui"},{"name":"we$(ird) `name`"}]' > "$work/labels.json"
-printf '%s\n' "$label_bug" 'aspect: ui' > "$work/labels.txt"
+printf '%s\n' "$label_bug" "$label_ui" > "$work/labels.txt"
 run_stub "$stub" "$create_script" create "$work" no
 expect_text "create/stdout is only the URL" "$tmp/data.out" "https://github.example.local/o/r/pull/9"
 expect_call "create/repository, assignee, title and body file" "$stub" "pr create --repo $repo_url --assignee @me --title $title --body-file $work/body.txt"
-expect_call "create/several labels" "$stub" "--label $label_bug --label aspect: ui"
+expect_call "create/several labels" "$stub" "--label $label_bug --label $label_ui"
 expect_no_call "create/no draft flag for no" "$stub" "--draft"
 
 stub=$(new_stub)
@@ -902,9 +905,9 @@ run_stub "$stub" "$create_script" create "$work" no
 expect_call "create/a label name with shell characters is one argument" "$stub" '--label we$(ird) `name`'
 # Windows line endings in labels.txt (a hand-edited file) give the same label flags
 stub=$(new_stub)
-printf '%s\r\n%s\r\n' "$label_bug" 'aspect: ui' > "$work/labels.txt"
+printf '%s\r\n%s\r\n' "$label_bug" "$label_ui" > "$work/labels.txt"
 run_stub "$stub" "$create_script" create "$work" no
-expect_call "create/CRLF line endings in labels.txt give clean label flags" "$stub" "--label $label_bug --label aspect: ui"
+expect_call "create/CRLF line endings in labels.txt give clean label flags" "$stub" "--label $label_bug --label $label_ui"
 # a name that labels.json lacks stops the run before gh is called
 stub=$(new_stub)
 printf '%s\n' "$label_bug" 'no-such-label' > "$work/labels.txt"
@@ -953,23 +956,23 @@ expect_label_checks() {
   expect_jq "check-labels/$name" '. == $want' --argjson want "$want"
   return 0
 }
-expect_label_checks "a type: label is enough" '{"unknown":[],"noType":false,"conflicts":[]}' "type: bug" "aspect: ui"
-expect_label_checks "an aspect: label alone has no type" '{"unknown":[],"noType":true,"conflicts":[]}' "aspect: ui"
+expect_label_checks "a type: label is enough" '{"unknown":[],"noType":false,"conflicts":[]}' "$label_bug" "$label_ui"
+expect_label_checks "an aspect: label alone has no type" '{"unknown":[],"noType":true,"conflicts":[]}' "$label_ui"
 expect_label_checks "no label at all has no type in a taxonomy" '{"unknown":[],"noType":true,"conflicts":[]}'
 expect_label_checks "deployment alone is no conflict" '{"unknown":[],"noType":false,"conflicts":[]}' "type: deployment"
-expect_label_checks "deployment with another type is a conflict" '{"unknown":[],"noType":false,"conflicts":["type: bug","type: enhancement"]}' "type: deployment" "type: bug" "type: enhancement"
-expect_label_checks "a type label selected twice is one conflict" '{"unknown":[],"noType":false,"conflicts":["type: bug"]}' "type: deployment" "type: bug" "type: bug"
+expect_label_checks "deployment with another type is a conflict" '{"unknown":[],"noType":false,"conflicts":["type: bug","type: enhancement"]}' "type: deployment" "$label_bug" "type: enhancement"
+expect_label_checks "a type label selected twice is one conflict" '{"unknown":[],"noType":false,"conflicts":["type: bug"]}' "type: deployment" "$label_bug" "$label_bug"
 # a labels.txt with Windows line endings (a hand-edited file) holds the same names
 printf 'type: deployment\r\ntype: bug\r\n' > "$ck_dir/labels.txt"
 run_plain "$create_script" check-labels "$ck_dir"
 expect_jq "check-labels/CRLF line endings do not make names unknown" '. == {unknown: [], noType: false, conflicts: ["type: bug"]}'
 # a corrupt labels.json is a read error that names both files, and create refuses it too
-printf '%s\n' 'not json' > "$ck_dir/labels.json"
-printf '%s\n' "type: bug" > "$ck_dir/labels.txt"
+printf '%s\n' "$not_json" > "$ck_dir/labels.json"
+printf '%s\n' "$label_bug" > "$ck_dir/labels.txt"
 run_plain "$create_script" check-labels "$ck_dir"
 expect_error_text "check-labels/a corrupt labels.json is a read error naming both files" 1 other false "labels.txt or $ck_dir/labels.json"
 printf '%s\n' '[{"name":"type: bug"},{"name":"type: enhancement"},{"name":"type: deployment"},{"name":"aspect: ui"}]' > "$ck_dir/labels.json"
-expect_label_checks "an unknown type label does not count" '{"unknown":["type: nope"],"noType":true,"conflicts":[]}' "type: nope" "aspect: ui"
+expect_label_checks "an unknown type label does not count" '{"unknown":["type: nope"],"noType":true,"conflicts":[]}' "type: nope" "$label_ui"
 expect_label_checks "an unknown type label next to deployment is no conflict" '{"unknown":["type: nope"],"noType":false,"conflicts":[]}' "type: nope" "type: deployment"
 printf '%s\n' '[{"name":"bug"},{"name":"ui"}]' > "$ck_dir/labels.json"
 expect_label_checks "a repository without type: and aspect: labels has no type rule" '{"unknown":[],"noType":false,"conflicts":[]}' "bug"
@@ -1412,7 +1415,7 @@ expect_error_text "pr-body-check/no body.txt" 1 other false "has no body.txt"
 printf '%s\n' '## File risk' > "$bc_dir/body.txt"
 run_plain "$bc_script" "$bc_dir"
 expect_error_text "pr-body-check/no file-table.json" 1 other false "has no file-table.json"
-printf '%s\n' 'not json' > "$bc_dir/file-table.json"
+printf '%s\n' "$not_json" > "$bc_dir/file-table.json"
 run_plain "$bc_script" "$bc_dir"
 expect_error_text "pr-body-check/file-table.json is not JSON" 1 other false "Cannot read the file table"
 run_plain "$bc_script"
@@ -1951,7 +1954,7 @@ expect_jq "preflight/create-pr: a PR from a fork with the same head name is igno
 
 # an unreadable PR list is an error, not "no open PR"
 stub=$(pf_stub)
-printf '%s\n' 'not json' > "$stub/pr-list.out"
+printf '%s\n' "$not_json" > "$stub/pr-list.out"
 pf_run "$stub" "$pf_case_tmp" create-pr
 expect_error_text "preflight/create-pr: an unreadable PR list" 1 other false "Cannot read the PR list"
 
@@ -2050,7 +2053,7 @@ run_plain "$tmp/contract-call.sh" load_preflight "$lp_partial"
 expect_error_text "load_preflight/a file without repoUrl and repoPath" 1 other false "lacks host, repoUrl or repoPath"
 
 lp_bad=$(mktemp -d "$tmp/preflight-XXXXXX")
-echo 'not json' > "$lp_bad/preflight.json"
+echo "$not_json" > "$lp_bad/preflight.json"
 run_plain "$tmp/contract-call.sh" load_preflight "$lp_bad"
 expect_error_text "load_preflight/a file that is not JSON" 1 other false "Cannot read"
 
@@ -2309,7 +2312,7 @@ dir=$(new_work)
 run_stub "$(new_stub)" "$script" gate "$dir"
 expect_error "gate/no pr.json" 1 other false
 dir=$(new_work)
-printf '%s\n' 'not json' > "$dir/pr.json"
+printf '%s\n' "$not_json" > "$dir/pr.json"
 run_stub "$(new_stub)" "$script" gate "$dir"
 expect_error_text "gate/a pr.json that is not JSON" 1 other false "Cannot read the PR data"
 dir=$(mktemp -d "$tmp/work-XXXXXX")
