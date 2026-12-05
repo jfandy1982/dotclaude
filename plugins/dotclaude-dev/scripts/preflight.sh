@@ -46,9 +46,9 @@ main() {
   default_branch=$(printf '%s' "$repo" | jq -r '.defaultBranchRef.name // empty' 2> /dev/null) ||
     die "repository $remote_url" "Cannot read the repository returned by gh."
   [[ -n $default_branch ]] || die "repository $remote_url" "The repository has no default branch."
-  # the skill puts these three into commands (in double quotes): only characters the shell treats as plain text may pass
+  # the skill and the messages put these names into commands (in double quotes): only characters the shell treats as plain text may pass
   if [[ $skill == create-pr ]]; then
-    for name in "$branch" "$remote" "$default_branch"; do
+    for name in "$branch" "$remote" "$remote_branch" "$default_branch"; do
       [[ $name =~ ^[A-Za-z0-9._/+@-]+$ ]] || die "branch" "The name \"$name\" has characters this plugin does not support (letters, digits and . _ / + @ - only). Rename it, then $(rerun)."
     done
   fi

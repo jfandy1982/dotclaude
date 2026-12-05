@@ -1935,6 +1935,9 @@ PF_REPO=$(pf_branch_repo 'feat$(id)') pf_run "$stub" "$pf_case_tmp" create-pr
 expect_error_text "preflight/create-pr: a branch name with shell characters" 1 other false "has characters this plugin does not support"
 expect_no_pr_folder "preflight/create-pr: a branch name with shell characters makes no folder" "$pf_case_tmp"
 stub=$(pf_stub)
+PF_REPO=$(pf_branch_repo feat 'up$(id)') pf_run "$stub" "$pf_case_tmp" create-pr
+expect_error_text "preflight/create-pr: a branch name on the remote with shell characters" 1 other false "has characters this plugin does not support"
+stub=$(pf_stub)
 echo '{"url":"https://github.example.local/o/r","nameWithOwner":"o/r","defaultBranchRef":{"name":"ma`in"}}' > "$stub/repo-view.out"
 PF_REPO=$(pf_branch_repo feat) pf_run "$stub" "$pf_case_tmp" create-pr
 expect_error_text "preflight/create-pr: a default branch name with shell characters" 1 other false "has characters this plugin does not support"
