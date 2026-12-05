@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The diff of the current branch against <remote>/<default-branch> (merge-base), in three levels for create-pr.
+# The diff of the current branch against <remote>/<default-branch> (merge-base) for create-pr: a table of the changed files, one diff file per file, and the diff of one path.
 #   branch-diff.sh files <remote> <default-branch> <pr-dir>
 #       one call per <pr-dir>: stops with an error when <pr-dir>/diff exists already (nothing is deleted);
 #       writes <pr-dir>/diff/NNN.diff for every file that gets a diff (NNN = 001, 002, ... in git's file order) and prints

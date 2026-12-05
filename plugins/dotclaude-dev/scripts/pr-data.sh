@@ -9,7 +9,7 @@
 #       one gh pr view with all PR fields (including CI rollup, comments, reviews). When it says not found, the issues endpoint tells
 #       what the number is: an issue stops with "#N is an issue, not a PR", a PR (for example given as an /issues/ URL) is fetched with its
 #       pull URL; anything else keeps the not found error. A second call (gh api, only when the PR is on
-#       the host of origin) reads the base commit. writes <pr-dir>/pr.json (the gh fields plus sameRepo, isDeployment and baseRefOid,
+#       the host of origin) reads the base commit. Writes <pr-dir>/pr.json (the gh fields plus sameRepo, isDeployment and baseRefOid,
 #       which is null for a PR on another host) and <pr-dir>/body.txt, prints pr.json without the bulky fields
 #   pr-data.sh issue <issue-number> <pr-dir>
 #       writes <pr-dir>/issue-<issue-number>.json, prints "#<number> <title> (<STATE>)"
@@ -29,10 +29,11 @@
 #       Any other failure ends the script as usual.
 #   pr-data.sh gate <pr-dir>
 #       reads <pr-dir>/pr.json (after pr) and the repository URL and login of <pr-dir>/preflight.json and prints one line
-#       {verdict, message, warning}, exit 0 in every case: a verdict is not a failure, so contract.sh gets no new error class.
+#       {verdict, message, warning}, exit 0 for every verdict: a verdict is not a failure, so contract.sh gets no new error class.
 #       verdict "stop" (not in this repository, not OPEN, a draft, from a fork; checked in this order, a stop carries no warning),
 #       "skip" (a deployment PR) or "ok"; message the text to print for stop and skip, else null;
 #       warning the line for a PR authored by the user running the skill (login equal ignoring case), else null.
+#       A preflight.json without username, or a pr.json without number or state, is an ordinary error.
 #   pr-data.sh ci <pr-dir>
 #       reads <pr-dir>/pr.json, prints {passed: <count>, failed: [check names], pending: [check names]}
 #   pr-data.sh feedback <pr-number> <pr-dir>
@@ -183,7 +184,8 @@ links_output() {
 answer_numbers() {
   local kind=$1 answer=$2 item number found="" path_re repo_re
   local -a parts
-  [[ $answer != *$'\n'* && $answer != ,* && $answer != *, ]] || return 1
+  # an empty answer has no parts, and an empty array breaks "${parts[@]}" under set -u on bash 3.2
+  [[ -n $answer && $answer != *$'\n'* && $answer != ,* && $answer != *, ]] || return 1
   if [[ $kind == issue ]]; then path_re='(issues|pull)'; else path_re='security/code-scanning'; fi
   repo_re='^[Hh][Tt][Tt][Pp][Ss]?://([^/[:space:]]+)/([^/[:space:]]+/[^/[:space:]]+)/'"$path_re"'/([0-9]+)([/?#].*)?$'
   IFS=',' read -r -a parts <<< "$answer"
@@ -258,6 +260,10 @@ cmd_gate() {
   load_preflight "$dir"
   require_pr_json "$dir" "gate"
   username=$(jq -r '.username // ""' "$dir/preflight.json" 2> /dev/null) || die "gate" "Cannot read $dir/preflight.json."
+  # the four-eyes warning must not vanish because the login is missing, and a PR without number or state has no verdict
+  [[ -n $username ]] || die "gate" "$dir/preflight.json has no username. Run preflight first."
+  jq -e '(.number | type) == "number" and (.state | type) == "string"' "$dir/pr.json" > /dev/null 2>&1 ||
+    die "gate" "Cannot read the PR data in $dir/pr.json: a PR with a number and a state is needed. Fetch the PR first."
   # \u0027 is the apostrophe of "repo's": the program is in single quotes
   jq -c --arg repo "$REPO_URL" --arg username "$username" '
     def stop($m): {verdict: "stop", message: $m, warning: null};

@@ -2,7 +2,7 @@
 # Input: the parsed body (jq -Rs -f pr-body-parse.jq body.txt | jq -c -f pr-context-line.jq).
 # Output: {line, warnings}
 #   line      PR context: File risk <buckets> · Merge danger: <one-way or two-way> · Closes: <#numbers or none>
-#   warnings  one text per problem, File risk first (a missing or empty File risk section, a Closes section without a number)
+#   warnings  one text per problem, File risk first (a missing or empty File risk section, an empty Merge danger section, a Closes section without a number)
 # jq 1.6 compatible: every `if` has an `else`.
 
 ([.fileRisk | to_entries[] | select(.key | IN("Critical", "Medium", "Low")) | select(.value | length > 0) | .key]
@@ -17,6 +17,9 @@
         else [] end)
       + (if .fileRisk.state == "empty"
         then ["Warning: the `## File risk` section has no file entries in the expected format, so the review has no per-file risk. Its raw text is kept as context."]
+        else [] end)
+      + (if .mergeDanger == ""
+        then ["Warning: the `## Merge danger` section is empty, so it counts as one-way."]
         else [] end)
       + (if .closes.state == "unparsed"
         then ["Warning: the `## Closes` section has no `Closes #<number>` line, so no linked issue is read."]
