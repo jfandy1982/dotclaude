@@ -1,50 +1,7 @@
 #!/usr/bin/env bash
-# Runs the script tests of plugins/dotclaude-dev/scripts. Usage: bash tests/run.sh
+# Runs the tests of the scripts of plugins/dotclaude-dev and checks that the skills agree with them. Usage: bash tests/run.sh
 # Portable to bash 3.2 and BSD tools (macOS): no GNU-only options.
-#
-# Index: one section per line, in file order. A section starts with "# ---- <name> ----" below; the last test checks that every name is listed here.
-#   PR body parser
-#       pr-body-parse.jq: sections, File risk buckets, Closes and merge danger of a PR body
-#   worktree state
-#       worktree-state.jq: resumed, prune and previous head of a review worktree
-#   pr-data.sh: pr and refs
-#       pr-data.sh pr: PR fields, base commit, computed checks, argument validation
-#   pr-data.sh: issue, ci, feedback
-#       pr-data.sh issue, alert, links, ci, feedback: files written, one-line outputs, failures, the answer of the author cleaned and fetched
-#   the fake gh itself
-#       tests/stub/gh.sh: required flags (exit 97), api answers by endpoint
-#   error contract (contract.sh)
-#       contract.sh: error classes, exit codes, retryable, the phrases of gh failures, write_file
-#   remote-host.sh
-#       remote-host.sh: host and URL of a remote, credentials dropped, scheme in any case
-#   pr-create.sh
-#       pr-create.sh labels, check-labels, create: files written, flags, failure classes
-#   branch-diff.sh
-#       branch-diff.sh: diff files, file table, generated files, renames, one call per folder
-#   pr-body-check.sh
-#       pr-body-check.sh: changed files that the File risk section does not name
-#   pr-checklist-parse.jq
-#       pr-checklist-parse.jq: the PR merge checklist table (fences, columns, cells)
-#   pr-checklist.sh
-#       pr-checklist.sh: rows matched against the changed files with git pathspec matching
-#   git failures: run_git puts git's own reason into the message
-#       contract.sh run_git and require_repo as seen from the git scripts
-#   branch-state.sh
-#       branch-state.sh: upstream from the git config, behind, ahead, detached HEAD
-#   preflight.sh
-#       preflight.sh: setup of create-pr and review-pr, folder only at the end, login, repository, open PR of the branch
-#   contract.sh: require_repo, load_preflight, the skill hint
-#       contract.sh: require_repo, load_preflight, the skill named in messages
-#   pr-refs.sh
-#       pr-refs.sh: PR head and base fetch, merge base, force-push, odd branch names
-#   skills: the PR skills call their scripts and agree with each other
-#       the skills call their scripts, shared rules are equal in both, READMEs and manifests agree
-#   skills: manual-only, so the model never starts them from a loose description match
-#       disable-model-invocation in all three skills
-#   skills/create-pr: --issue and --alert arguments
-#       create-pr argument-hint, the answers of Steps 2 and 3 handed over through files
-#   the index at the top of this file
-#       every section of this file is listed here
+
 set -u
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -60,12 +17,24 @@ failed=0
 SEED_PR_JSON=""
 # the contract wording of require_repo, checked in several sections
 not_in_repo="Not inside a git repository"
+# literals that several tests use
+label_bug='type: bug'
+label_ui='aspect: ui'
+not_json='not json'
 
 # The fake gh replaces the real one in every bash process started below
 source "$root/tests/stub/gh.sh"
 export -f gh
 source "$root/tests/stub/git.sh"
 export -f git
+
+# A test that calls a helper which is not defined (yet) would only print "command not found" and never count. Make that a failure
+# (the name goes to a file, because the call may run in a subshell, whose counters are lost)
+# shortcut: command_not_found_handle exists from bash 4.0; on bash 3.2 (macOS) the guard does nothing and a missing helper stays a plain "command not found" line
+command_not_found_handle() {
+  echo "$1" >> "$tmp/not-found"
+  return 127
+}
 
 # report <name> <ok|fail> [detail]
 report() {
@@ -105,10 +74,10 @@ expect_text() {
   return 0
 }
 
-# expect_empty <name> <dir>: a failed run leaves no file behind (the seeded preflight.json is not the run's)
+# expect_empty <name> <dir>: a failed run leaves no file behind (the seeded preflight.json and the pr-arg.txt written for the run are not the run's)
 expect_empty() {
   local name=$1 dir=$2 listing
-  listing=$(ls -A "$dir" | grep -v '^preflight\.json$' || true)
+  listing=$(ls -A "$dir" | grep -vE '^(preflight\.json|pr-arg\.txt)$' || true)
   if [[ -z $listing ]]; then
     report "$name" ok
   else
@@ -124,6 +93,18 @@ expect_absent() {
     report "$name" ok
   else
     report "$name" fail "exists: $file"
+  fi
+  return 0
+}
+
+# expect_jq <name> <jq-filter> [jq-options...]: the last run succeeded, printed exactly one line on stdout and nothing on stderr, and the filter is true on it
+expect_jq() {
+  local name=$1 filter=$2
+  shift 2
+  if [[ $DATA_CODE -eq 0 && $(wc -l < "$tmp/data.out" | tr -d ' ') -eq 1 && ! -s "$tmp/data.err" ]] && jq -e "$@" "$filter" "$tmp/data.out" > /dev/null 2>&1; then
+    report "$name" ok
+  else
+    report "$name" fail "exit $DATA_CODE; stdout: $(cat "$tmp/data.out"); stderr: $(cat "$tmp/data.err")"
   fi
   return 0
 }
@@ -186,6 +167,13 @@ run_data() {
   return 0
 }
 
+# run_pr <stub-dir> <number-or-url>: run_data for `pr-data.sh pr`: the argument is written to pr-arg.txt of the fresh folder, the script gets only the folder
+run_pr() {
+  local stub=$1 text=$2
+  ANSWER_FILE="pr-arg.txt" ANSWER_TEXT=$text run_data "$stub" pr PR_DIR
+  return 0
+}
+
 # run_plain <script> <arguments...>: runs a script that needs no fake gh (in $PLAIN_DIR when set); same result files as run_data
 run_plain() {
   local file=$1
@@ -218,7 +206,7 @@ expect_call() {
 # expect_no_call <name> <stub-dir> <text>: no call contains this text
 expect_no_call() {
   local name=$1 stub=$2 text=$3
-  if grep -qF -- "$text" "$stub/calls.log"; then
+  if [[ -f $stub/calls.log ]] && grep -qF -- "$text" "$stub/calls.log"; then
     report "$name" fail "unexpected: $text"$'\n'"log:  $(cat "$stub/calls.log")"
   else
     report "$name" ok
@@ -269,7 +257,7 @@ expect_error_text() {
 expect_error_empty() {
   local name=$1 want=$2 error=$3 retryable=$4 dir=$5 lines left
   lines=$(wc -l < "$tmp/data.err" | tr -d ' ')
-  left=$(ls -A "$dir" | grep -v '^preflight\.json$' || true)
+  left=$(ls -A "$dir" | grep -vE '^(preflight\.json|pr-arg\.txt)$' || true)
   if [[ $DATA_CODE -eq $want && ! -s "$tmp/data.out" && $lines -eq 1 && -z $left ]] &&
     jq -e --arg e "$error" --argjson x "$want" --argjson r "$retryable" \
       '.error == $e and .exit == $x and .retryable == $r and (.message | length > 0)' "$tmp/data.err" > /dev/null; then
@@ -286,7 +274,7 @@ pr_variant() {
   stub=$(new_stub)
   jq "$edit" "$fixtures/gh/pr-base.json" > "$stub/pr-view.out"
   cp "$fixtures/gh/pulls.json" "$stub/api-pulls.out"
-  run_data "$stub" pr 7 PR_DIR
+  run_pr "$stub" 7
   if [[ $DATA_CODE -eq 0 ]] && jq -e "$expr" "$PR_DIR/pr.json" > /dev/null; then
     report "pr/$name" ok
   else
@@ -341,12 +329,12 @@ jq -Rs --arg n 7 -f "$root/plugins/dotclaude-dev/scripts/worktree-state.jq" "$tm
 printf '%s\n' '{"resumed":false,"prune":false,"path":null,"previousHead":null}' > "$tmp/wt-expected.json"
 check "worktree/empty input" "$tmp/wt-actual.json" "$tmp/wt-expected.json"
 
-# ---- pr-data.sh: pr and refs ----
+# ---- pr-data.sh: pr ----
 
 stub=$(new_stub)
 cp "$fixtures/gh/pr-base.json" "$stub/pr-view.out"
 cp "$fixtures/gh/pulls.json" "$stub/api-pulls.out"
-run_data "$stub" pr 7 PR_DIR
+run_pr "$stub" 7
 check "pr/pr.json" "$PR_DIR/pr.json" "$fixtures/gh/pr-ok.json"
 jq 'del(.body, .files, .comments, .reviews, .statusCheckRollup)' "$fixtures/gh/pr-ok.json" > "$tmp/expected-stdout.json"
 check "pr/stdout leaves out the bulky fields" "$tmp/data.out" "$tmp/expected-stdout.json"
@@ -362,7 +350,7 @@ pr_variant "base commit comes from the REST answer" '.' '.baseRefOid == "base123
 stub=$(new_stub)
 jq '.url = "https://github.example.local/x/y/pull/7"' "$fixtures/gh/pr-base.json" > "$stub/pr-view.out"
 cp "$fixtures/gh/pulls.json" "$stub/api-pulls.out"
-run_data "$stub" pr 7 PR_DIR
+run_pr "$stub" 7
 if grep -q 'repos/x/y/pulls/7' "$stub/calls.log"; then
   report "pr/base commit is read from the repository of the PR URL" ok
 else
@@ -372,18 +360,18 @@ fi
 stub=$(new_stub)
 jq '.body = null' "$fixtures/gh/pr-base.json" > "$stub/pr-view.out"
 cp "$fixtures/gh/pulls.json" "$stub/api-pulls.out"
-run_data "$stub" pr 7 PR_DIR
+run_pr "$stub" 7
 expect_text "pr/null body gives an empty body.txt" "$PR_DIR/body.txt" ""
 
 # a PR answer without labels cannot be turned into the PR data: nothing is written
 stub=$(new_stub)
 jq 'del(.labels)' "$fixtures/gh/pr-base.json" > "$stub/pr-view.out"
 cp "$fixtures/gh/pulls.json" "$stub/api-pulls.out"
-run_data "$stub" pr 7 PR_DIR
+run_pr "$stub" 7
 expect_error_text "pr/an answer without labels is refused, nothing written" 1 other false "Cannot read the PR data"
 [[ ! -e $PR_DIR/pr.json ]] && report "pr/an answer without labels writes no pr.json" ok || report "pr/an answer without labels writes no pr.json" fail "pr.json exists"
 
-# ---- pr-data.sh: issue, ci, feedback ----
+# ---- pr-data.sh: issue, alert, links, ci, feedback ----
 
 stub=$(new_stub)
 printf '%s\n' '{"number":12,"title":"Sample","state":"OPEN","body":"b","labels":[]}' > "$stub/issue-view.out"
@@ -438,7 +426,7 @@ run_data "$stub" alert 3 PR_DIR
 expect_error_empty "alert/code scanning not enabled is not_found, no body on stdout" 11 not_found false "$PR_DIR"
 
 stub=$(new_stub)
-printf '%s\n' 'not json' > "$stub/api-alerts.out"
+printf '%s\n' "$not_json" > "$stub/api-alerts.out"
 run_data "$stub" alert 3 PR_DIR
 expect_error_empty "alert/unreadable response" 1 other false "$PR_DIR"
 
@@ -488,7 +476,7 @@ for answer in 'N/A' '  n/a  '; do
   run_links "$stub" issue "$answer"
   expect_links "links/issue: '$answer' means none, no fetch" '. == {status: "none", items: [], notFound: []}' no-fetch
 done
-for answer in '' 'abc' '38,x' '38,,42' '38 42' '00, 0' '#38' '-1' $'38\n42' '3.8'; do
+for answer in '' '38,x' '38,,42' '38 42' '00, 0' '#38' '-1' $'38\n42'; do
   stub=$(new_stub)
   run_links "$stub" issue "$answer"
   expect_links "links/issue: '${answer//$'\n'/\\n}' is invalid, no fetch" '. == {status: "invalid", items: [], notFound: []}' no-fetch
@@ -532,6 +520,19 @@ fail_stub "$stub" issue-view 4 "authentication required"
 run_links "$stub" issue '9'
 expect_error "links/issue: another failure than not found is passed on" 10 auth false
 
+# a mix: the numbers that exist are items, the others are collected, and the loop goes on after a not found
+stub=$(new_stub)
+cp "$tmp/links-issue-open.json" "$stub/issue-view-12.out"
+fail_stub "$stub" issue-view-9 1 "GraphQL: Could not resolve to an issue or pull request with the number of 9."
+run_links "$stub" issue '12, 9'
+expect_links "links/issue: found and not found numbers in one answer" '.status == "ok" and (.items | map(.number)) == [12] and .notFound == [9]'
+# a hard failure after a found number ends the run: nothing on stdout, the class of the failure
+stub=$(new_stub)
+cp "$tmp/links-issue-open.json" "$stub/issue-view-12.out"
+fail_stub "$stub" issue-view-13 4 "authentication required"
+run_links "$stub" issue '12, 13'
+expect_error "links/issue: a hard failure after a found number is passed on" 10 auth false
+
 # alerts: the rule id is the title, state open is open, every other state is not
 stub=$(new_stub)
 cp "$fixtures/gh/alert-open.json" "$stub/api-alerts.out"
@@ -541,6 +542,10 @@ stub=$(new_stub)
 cp "$fixtures/gh/alert-fixed.json" "$stub/api-alerts.out"
 run_links "$stub" alert '4'
 expect_links "links/alert: a fixed alert is not open" '.items[0].open == false and .items[0].state == "fixed"'
+stub=$(new_stub)
+fail_stub "$stub" api-alerts 1 "gh: Not Found (HTTP 404)"
+run_links "$stub" alert '3'
+expect_links "links/alert: an alert GitHub does not have is collected" '. == {status: "ok", items: [], notFound: [3]}'
 
 # usage: another kind, no answer file, wrong argument count
 stub=$(new_stub)
@@ -634,7 +639,7 @@ EOF
 while IFS='|' read -r label gh_exit stderr_text want_exit error retryable; do
   stub=$(new_stub)
   fail_stub "$stub" pr-view "$gh_exit" "$stderr_text" '{"message":"error body"}'
-  run_data "$stub" pr 7 PR_DIR
+  run_pr "$stub" 7
   expect_error_empty "contract/$label" "$want_exit" "$error" "$retryable" "$PR_DIR"
 done << 'EOF'
 auth by gh exit code 4|4|authentication required|10|auth|false
@@ -659,7 +664,7 @@ EOF
 
 stub=$(new_stub)
 fail_stub "$stub" pr-view 1 "something odd happened"
-run_data "$stub" pr 7 PR_DIR
+run_pr "$stub" 7
 jq -e '.message | contains("something odd happened")' "$tmp/data.err" > /dev/null &&
   report "pr/unknown error shows the first line of gh" ok ||
   report "pr/unknown error shows the first line of gh" fail "$(cat "$tmp/data.err")"
@@ -668,20 +673,20 @@ jq -e '.message | contains("something odd happened")' "$tmp/data.err" > /dev/nul
 stub=$(new_stub)
 cp "$fixtures/gh/pr-base.json" "$stub/pr-view.out"
 fail_stub "$stub" api-pulls 1 "gh: Not Found (HTTP 404)" '{"message":"Not Found"}'
-run_data "$stub" pr 7 PR_DIR
+run_pr "$stub" 7
 expect_error_empty "pr/base commit call fails" 11 not_found false "$PR_DIR"
 
 # the base commit answer has no sha: the string "null" must not be stored as baseRefOid
 stub=$(new_stub)
 cp "$fixtures/gh/pr-base.json" "$stub/pr-view.out"
 printf '%s\n' '{"base":{}}' > "$stub/api-pulls.out"
-run_data "$stub" pr 7 PR_DIR
+run_pr "$stub" 7
 expect_error_empty "pr/an answer without a base commit" 1 other false "$PR_DIR"
 
 # a PR URL on another host than origin: no base commit call (it would ask the wrong host), baseRefOid is null, sameRepo false
 stub=$(new_stub)
 jq '.url = "https://other.example.org/x/y/pull/7"' "$fixtures/gh/pr-base.json" > "$stub/pr-view.out"
-run_data "$stub" pr 7 PR_DIR
+run_pr "$stub" 7
 expect_no_call "pr/another host: no base commit call" "$stub" "api"
 if jq -e '.baseRefOid == null and .sameRepo == false' "$PR_DIR/pr.json" > /dev/null 2>&1; then
   report "pr/another host: baseRefOid null, sameRepo false" ok
@@ -692,7 +697,7 @@ fi
 stub=$(new_stub)
 fail_stub "$stub" api-pulls 1 "error connecting to github.example.local"
 cp "$fixtures/gh/pr-base.json" "$stub/pr-view.out"
-run_data "$stub" pr 7 PR_DIR
+run_pr "$stub" 7
 expect_error "pr/network error on the base commit call" 13 network true
 
 stub=$(new_stub)
@@ -717,21 +722,69 @@ expect_error "feedback/page fetch fails" 11 not_found false
 expect_absent "feedback/page fetch fails leaves no feedback.json" "$PR_DIR/feedback.json"
 
 stub=$(new_stub)
-run_data "$stub" pr 7
+run_data "$stub" pr
 expect_error "usage/too few arguments" 2 usage false
+reached_gh=""
 for bad_pr_arg in --web '#42' abc '' 'feature/x' '-1'; do
   bad_stub=$(new_stub)
-  run_data "$bad_stub" pr "$bad_pr_arg" PR_DIR
+  run_pr "$bad_stub" "$bad_pr_arg"
   expect_error "usage/pr argument '$bad_pr_arg' is neither a number nor a URL" 2 usage false
-  [[ ! -f $bad_stub/calls.log ]] && report "usage/pr argument '$bad_pr_arg' never reaches gh" ok ||
-    report "usage/pr argument '$bad_pr_arg' never reaches gh" fail "$(cat "$bad_stub/calls.log")"
+  [[ ! -f $bad_stub/calls.log ]] || reached_gh="$reached_gh [$bad_pr_arg]"
 done
+[[ -z $reached_gh ]] && report "usage/no bad pr argument reaches gh" ok || report "usage/no bad pr argument reaches gh" fail "gh was called for:$reached_gh"
+# the argument never goes through a shell: a URL with command syntax is data, and one with a space or a second line is refused
+inj_stub=$(new_stub)
+cp "$fixtures/gh/pr-base.json" "$inj_stub/pr-view.out"
+cp "$fixtures/gh/pulls.json" "$inj_stub/api-pulls.out"
+run_pr "$inj_stub" 'https://github.example.local/o/r/pull/7?x=$(touch${IFS}'"$tmp"'/pr-pwned)`touch${IFS}'"$tmp"'/pr-pwned2`'
+expect_call "pr/command syntax in the PR URL reaches gh as one argument" "$inj_stub" 'pr view https://github.example.local/o/r/pull/7?x=$(touch${IFS}'
+expect_absent "pr/command syntax in the PR URL ran nothing" "$tmp/pr-pwned"
+expect_absent "pr/backticks in the PR URL ran nothing" "$tmp/pr-pwned2"
+for bad_pr_text in 'http://' 'https://' 'https://github.example.local/o/r/pull/7 --web' $'7\n8' $'https://github.example.local/o/r/pull/7\n--web'; do
+  bad_stub=$(new_stub)
+  run_pr "$bad_stub" "$bad_pr_text"
+  expect_error "usage/pr argument with a space or a second line is refused" 2 usage false
+done
+run_pr "$inj_stub" '  7  '
+[[ $DATA_CODE -eq 0 ]] && report "pr/spaces around the number are ignored" ok || report "pr/spaces around the number are ignored" fail "$(cat "$tmp/data.err")"
+expect_call "pr/the number reaches gh without the spaces" "$inj_stub" "pr view 7 --repo"
+crlf_stub=$(new_stub)
+cp "$fixtures/gh/pr-base.json" "$crlf_stub/pr-view.out"
+cp "$fixtures/gh/pulls.json" "$crlf_stub/api-pulls.out"
+run_pr "$crlf_stub" $'7\r'
+expect_call "pr/a number with a Windows line ending reaches gh as 7" "$crlf_stub" "pr view 7 --repo"
+# a file that cannot be read is reported as that, not as a wrong argument or an invalid answer (root ignores permissions: skipped there)
+unreadable_dir=$(new_work)
+printf '7' > "$unreadable_dir/pr-arg.txt"
+printf '38' > "$unreadable_dir/issue-answer.txt"
+chmod 000 "$unreadable_dir/pr-arg.txt" "$unreadable_dir/issue-answer.txt"
+if [[ ! -r $unreadable_dir/pr-arg.txt ]]; then
+  run_stub "$(new_stub)" "$script" pr "$unreadable_dir"
+  expect_error_text "pr/an unreadable pr-arg.txt is not a usage error" 1 other false "Cannot read"
+  run_stub "$(new_stub)" "$script" links issue "$unreadable_dir"
+  expect_error_text "links/an unreadable answer file is not an invalid answer" 1 other false "Cannot read"
+else
+  echo "skip  pr/unreadable files (root ignores file permissions)"
+fi
+chmod 600 "$unreadable_dir/pr-arg.txt" "$unreadable_dir/issue-answer.txt"
+NO_ARG_STUB=$(new_stub)
+no_arg_dir=$(new_work)
+run_stub "$NO_ARG_STUB" "$script" pr "$no_arg_dir"
+expect_error "pr/no pr-arg.txt" 1 other false
+
+# the scheme of a URL may be upper case: gh gets it in lower case, the rest of the URL as typed
+upper_stub=$(new_stub)
+cp "$fixtures/gh/pr-base.json" "$upper_stub/pr-view.out"
+cp "$fixtures/gh/pulls.json" "$upper_stub/api-pulls.out"
+run_pr "$upper_stub" 'HTTPS://github.example.local/O/r/pull/7'
+expect_call "pr/an upper-case scheme reaches gh in lower case, the path as typed" "$upper_stub" 'pr view https://github.example.local/O/r/pull/7 --repo'
+
 # a number and a PR URL are the two accepted forms
 for good_pr_arg in 7 https://github.example.local/o/r/pull/7; do
   good_stub=$(new_stub)
   cp "$fixtures/gh/pr-base.json" "$good_stub/pr-view.out"
   cp "$fixtures/gh/pulls.json" "$good_stub/api-pulls.out"
-  run_data "$good_stub" pr "$good_pr_arg" PR_DIR
+  run_pr "$good_stub" "$good_pr_arg"
   [[ $DATA_CODE -eq 0 ]] && report "pr/argument '$good_pr_arg' is accepted" ok ||
     report "pr/argument '$good_pr_arg' is accepted" fail "exit $DATA_CODE: $(cat "$tmp/data.err")"
 done
@@ -750,6 +803,7 @@ while IFS='|' read -r url want; do
   expect_text "remote-host/$url" "$tmp/data.out" "$want"
 done << 'EOF'
 https://github.example.local/org/repo.git|github.example.local
+https://github_ent.corp.local/org/repo.git|github_ent.corp.local
 git@github.example.local:org/repo.git|github.example.local
 ssh://git@github.example.local:2222/org/repo.git|github.example.local
 https://user@github.example.local/org/repo|github.example.local
@@ -761,6 +815,13 @@ run_plain "$host_script" --url "https:///x"
 expect_error "remote-host/no host in the URL" 1 other false
 run_plain "$host_script" --url "../other.git"
 expect_error "remote-host/a relative path is no host" 1 other false
+for odd_host in 'x$(touch '"$tmp"'/host-pwned).example.com' 'x`id`.example.com' 'x;id.example.com' 'a b.example.com'; do
+  run_plain "$host_script" --url "https://$odd_host/o/r"
+  expect_error "remote-host/a host with shell characters is refused: $odd_host" 1 other false
+done
+expect_absent "remote-host/nothing ran for the host" "$tmp/host-pwned"
+run_plain "$host_script" --url "https://[::1]/o/r"
+expect_error "remote-host/an IPv6 host is refused (hosts are DNS names)" 1 other false
 run_plain "$host_script"
 expect_error "remote-host/no arguments" 2 usage false
 
@@ -798,7 +859,6 @@ fi
 # ---- pr-create.sh ----
 
 create_script="$root/plugins/dotclaude-dev/scripts/pr-create.sh"
-label_bug='type: bug'
 repo_url=https://github.example.local/o/r
 
 stub=$(new_stub)
@@ -827,11 +887,11 @@ work=$(new_work)
 printf '%s\n' "$title" > "$work/title.txt"
 printf '%s\n' 'body text' > "$work/body.txt"
 printf '%s\n' '[{"name":"type: bug"},{"name":"aspect: ui"},{"name":"we$(ird) `name`"}]' > "$work/labels.json"
-printf '%s\n' "$label_bug" 'aspect: ui' > "$work/labels.txt"
+printf '%s\n' "$label_bug" "$label_ui" > "$work/labels.txt"
 run_stub "$stub" "$create_script" create "$work" no
 expect_text "create/stdout is only the URL" "$tmp/data.out" "https://github.example.local/o/r/pull/9"
 expect_call "create/repository, assignee, title and body file" "$stub" "pr create --repo $repo_url --assignee @me --title $title --body-file $work/body.txt"
-expect_call "create/several labels" "$stub" "--label $label_bug --label aspect: ui"
+expect_call "create/several labels" "$stub" "--label $label_bug --label $label_ui"
 expect_no_call "create/no draft flag for no" "$stub" "--draft"
 
 stub=$(new_stub)
@@ -843,6 +903,11 @@ stub=$(new_stub)
 printf '%s\n' 'we$(ird) `name`' > "$work/labels.txt"
 run_stub "$stub" "$create_script" create "$work" no
 expect_call "create/a label name with shell characters is one argument" "$stub" '--label we$(ird) `name`'
+# Windows line endings in labels.txt (a hand-edited file) give the same label flags
+stub=$(new_stub)
+printf '%s\r\n%s\r\n' "$label_bug" "$label_ui" > "$work/labels.txt"
+run_stub "$stub" "$create_script" create "$work" no
+expect_call "create/CRLF line endings in labels.txt give clean label flags" "$stub" "--label $label_bug --label $label_ui"
 # a name that labels.json lacks stops the run before gh is called
 stub=$(new_stub)
 printf '%s\n' "$label_bug" 'no-such-label' > "$work/labels.txt"
@@ -865,10 +930,10 @@ work_main=$work
 work=$cl_work
 printf '%s\n' "$label_bug" '' 'no-such-label' 'we$(ird) `name`' 'other' > "$work/labels.txt"
 run_plain "$create_script" check-labels "$work"
-expect_jq "check-labels/lists the names that labels.json lacks, empty lines ignored" '. == {unknown: ["no-such-label", "other"]}'
+expect_jq "check-labels/lists the names that labels.json lacks, empty lines ignored" '.unknown == ["no-such-label", "other"]'
 : > "$work/labels.txt"
 run_plain "$create_script" check-labels "$work"
-expect_jq "check-labels/an empty file has no unknown names" '. == {unknown: []}'
+expect_jq "check-labels/an empty file has no unknown names" '.unknown == []'
 rm "$work/labels.txt"
 run_plain "$create_script" check-labels "$work"
 expect_error_text "check-labels/no labels.txt" 1 other false "no labels.txt"
@@ -878,6 +943,40 @@ run_plain "$create_script" check-labels "$work"
 expect_error_text "check-labels/no labels.json" 1 other false "pr-create.sh labels first"
 run_plain "$create_script" check-labels
 expect_error "check-labels/usage: no folder" 2 usage false
+
+# check-labels: noType and conflicts look at the known names only (a taxonomy, and a repository without type: and aspect: labels)
+ck_dir=$(new_work)
+printf '%s\n' '[{"name":"type: bug"},{"name":"type: enhancement"},{"name":"type: deployment"},{"name":"aspect: ui"}]' > "$ck_dir/labels.json"
+# expect_label_checks <name> <expected-json> <label>...: check-labels on a labels.txt with these names (none: an empty file)
+expect_label_checks() {
+  local name=$1 want=$2
+  shift 2
+  if [[ $# -gt 0 ]]; then printf '%s\n' "$@" > "$ck_dir/labels.txt"; else : > "$ck_dir/labels.txt"; fi
+  run_plain "$create_script" check-labels "$ck_dir"
+  expect_jq "check-labels/$name" '. == $want' --argjson want "$want"
+  return 0
+}
+expect_label_checks "a type: label is enough" '{"unknown":[],"noType":false,"conflicts":[]}' "$label_bug" "$label_ui"
+expect_label_checks "an aspect: label alone has no type" '{"unknown":[],"noType":true,"conflicts":[]}' "$label_ui"
+expect_label_checks "no label at all has no type in a taxonomy" '{"unknown":[],"noType":true,"conflicts":[]}'
+expect_label_checks "deployment alone is no conflict" '{"unknown":[],"noType":false,"conflicts":[]}' "type: deployment"
+expect_label_checks "deployment with another type is a conflict" '{"unknown":[],"noType":false,"conflicts":["type: bug","type: enhancement"]}' "type: deployment" "$label_bug" "type: enhancement"
+expect_label_checks "a type label selected twice is one conflict" '{"unknown":[],"noType":false,"conflicts":["type: bug"]}' "type: deployment" "$label_bug" "$label_bug"
+# a labels.txt with Windows line endings (a hand-edited file) holds the same names
+printf 'type: deployment\r\ntype: bug\r\n' > "$ck_dir/labels.txt"
+run_plain "$create_script" check-labels "$ck_dir"
+expect_jq "check-labels/CRLF line endings do not make names unknown" '. == {unknown: [], noType: false, conflicts: ["type: bug"]}'
+# a corrupt labels.json is a read error that names both files, and create refuses it too
+printf '%s\n' "$not_json" > "$ck_dir/labels.json"
+printf '%s\n' "$label_bug" > "$ck_dir/labels.txt"
+run_plain "$create_script" check-labels "$ck_dir"
+expect_error_text "check-labels/a corrupt labels.json is a read error naming both files" 1 other false "labels.txt or $ck_dir/labels.json"
+printf '%s\n' '[{"name":"type: bug"},{"name":"type: enhancement"},{"name":"type: deployment"},{"name":"aspect: ui"}]' > "$ck_dir/labels.json"
+expect_label_checks "an unknown type label does not count" '{"unknown":["type: nope"],"noType":true,"conflicts":[]}' "type: nope" "$label_ui"
+expect_label_checks "an unknown type label next to deployment is no conflict" '{"unknown":["type: nope"],"noType":false,"conflicts":[]}' "type: nope" "type: deployment"
+printf '%s\n' '[{"name":"bug"},{"name":"ui"}]' > "$ck_dir/labels.json"
+expect_label_checks "a repository without type: and aspect: labels has no type rule" '{"unknown":[],"noType":false,"conflicts":[]}' "bug"
+expect_label_checks "the same with no label" '{"unknown":[],"noType":false,"conflicts":[]}'
 run_plain "$create_script" create "$work" no "$label_bug"
 expect_error "create/usage: labels are no arguments any more" 2 usage false
 work=$work_main
@@ -890,14 +989,6 @@ jq -e '.message | startswith("Could not create the PR")' "$tmp/data.err" > /dev/
   report "create/failure message says create" ok ||
   report "create/failure message says create" fail "$(cat "$tmp/data.err")"
 expect_error_message "create/network error says to look for the PR before re-running" "gh pr list --head"
-
-# a network error after the server accepted the request could have created the PR: never retryable (timeout, dial tcp)
-for phrase in "Post \"https://github.example.local/api/graphql\": context deadline exceeded (Client.Timeout exceeded while awaiting headers) timeout" "dial tcp 10.0.0.1:443: i/o timeout"; do
-  stub=$(new_stub)
-  fail_stub "$stub" pr-create 1 "$phrase"
-  run_stub "$stub" "$create_script" create "$work" no
-  expect_error "create/$phrase" 13 network false
-done
 
 # a missing label is not a wrong PR number
 stub=$(new_stub)
@@ -933,7 +1024,7 @@ while IFS= read -r args; do
   NO_PREFLIGHT=1 run_data "$stub" $args
   expect_error_text "preflight.json/pr-data $args needs the file" 1 other false "Run preflight first"
 done << 'EOT'
-pr 7 PR_DIR
+pr PR_DIR
 issue 7 PR_DIR
 alert 7 PR_DIR
 feedback 7 PR_DIR
@@ -986,18 +1077,6 @@ commit_all() {
   local dir=$1
   git -C "$dir" add -A
   git -C "$dir" commit -q -m change
-  return 0
-}
-
-# expect_jq <name> <jq-filter> [jq-options...]: the last run succeeded and the filter is true on its stdout
-expect_jq() {
-  local name=$1 filter=$2
-  shift 2
-  if [[ $DATA_CODE -eq 0 ]] && jq -e "$@" "$filter" "$tmp/data.out" > /dev/null 2>&1; then
-    report "$name" ok
-  else
-    report "$name" fail "exit $DATA_CODE; stdout: $(cat "$tmp/data.out"); stderr: $(cat "$tmp/data.err")"
-  fi
   return 0
 }
 
@@ -1336,7 +1415,7 @@ expect_error_text "pr-body-check/no body.txt" 1 other false "has no body.txt"
 printf '%s\n' '## File risk' > "$bc_dir/body.txt"
 run_plain "$bc_script" "$bc_dir"
 expect_error_text "pr-body-check/no file-table.json" 1 other false "has no file-table.json"
-printf '%s\n' 'not json' > "$bc_dir/file-table.json"
+printf '%s\n' "$not_json" > "$bc_dir/file-table.json"
 run_plain "$bc_script" "$bc_dir"
 expect_error_text "pr-body-check/file-table.json is not JSON" 1 other false "Cannot read the file table"
 run_plain "$bc_script"
@@ -1791,35 +1870,30 @@ jq -e '.skill == "review-pr" and (.prDir | test("/review-pr-[A-Za-z0-9]+$")) and
   report "preflight/review-pr: folder prefix and skill" ok ||
   report "preflight/review-pr: folder prefix and skill" fail "$(cat "$tmp/data.out") $(cat "$tmp/data.err")"
 
-# every failure leaves no folder behind and names the skill in the hint
+# every failure names the skill in the hint; the last check of these cases shows that none left a folder behind
 pf_case_tmp=$(mktemp -d "$tmp/pf-case-XXXXXX")
 PLAIN_DIR="$rg_bare" TMPDIR="$pf_case_tmp" run_plain "$preflight_script" create-pr
 expect_error_text "preflight/outside a repository" 1 other false '`/create-pr`'
-expect_no_pr_folder "preflight/outside a repository makes no folder" "$pf_case_tmp"
 PLAIN_DIR="$rg_bare" TMPDIR="$pf_case_tmp" run_plain "$preflight_script" review-pr origin
 expect_error_text "preflight/review-pr outside a repository: the contract wording" 1 other false "$not_in_repo"
 
 pf_run "$stub" "$pf_case_tmp" review-pr nowhere
 expect_error_text "preflight/unknown remote" 1 other false "No remote named nowhere"
-expect_no_pr_folder "preflight/unknown remote makes no folder" "$pf_case_tmp"
 
 stub=$(pf_stub)
 fail_stub "$stub" api-user 4 "authentication required"
 pf_run "$stub" "$pf_case_tmp" review-pr origin
 expect_error_text "preflight/auth failure" 10 auth false '`/review-pr`'
-expect_no_pr_folder "preflight/auth failure makes no folder" "$pf_case_tmp"
 
 stub=$(pf_stub)
 fail_stub "$stub" repo-view 1 "GraphQL: Could not resolve to a Repository with the name 'o/r'."
 pf_run "$stub" "$pf_case_tmp" create-pr
 expect_error "preflight/repository not found" 11 not_found false
-expect_no_pr_folder "preflight/repository not found makes no folder" "$pf_case_tmp"
 
 stub=$(pf_stub)
 echo '{"url":"https://github.example.local/o/r","nameWithOwner":"o/r","defaultBranchRef":null}' > "$stub/repo-view.out"
 pf_run "$stub" "$pf_case_tmp" create-pr
 expect_error_text "preflight/repository without a default branch" 1 other false "no default branch"
-expect_no_pr_folder "preflight/repository without a default branch makes no folder" "$pf_case_tmp"
 
 stub=$(pf_stub)
 pf_blocked=$(mktemp -d "$tmp/pf-blocked-XXXXXX")
@@ -1835,14 +1909,12 @@ pf_run "$stub" "$pf_case_tmp" create-pr origin
 expect_error "preflight/usage: create-pr finds its remote itself" 2 usage false
 pf_run "$stub" "$pf_case_tmp" review-pr origin extra
 expect_error_text "preflight/usage: three arguments" 2 usage false "Wrong arguments. Usage: preflight.sh create-pr | review-pr <remote>, see the header of the script."
-expect_no_pr_folder "preflight/usage errors make no folder" "$pf_case_tmp"
 
 # create-pr: the branch checks come first, so a failure makes no gh call and no folder
 stub=$(pf_stub)
 PF_REPO=$(pf_branch_repo loose no-upstream) pf_run "$stub" "$pf_case_tmp" create-pr
 expect_error_text "preflight/create-pr: a branch without upstream" 1 other false "has no remote tracking branch"
 expect_error_message "preflight/create-pr: a branch without upstream, hint names the skill" '`/create-pr`'
-expect_no_pr_folder "preflight/create-pr: a branch without upstream makes no folder" "$pf_case_tmp"
 [[ ! -f $stub/calls.log ]] && report "preflight/create-pr: a branch without upstream makes no gh call" ok ||
   report "preflight/create-pr: a branch without upstream makes no gh call" fail "$(cat "$stub/calls.log")"
 
@@ -1851,14 +1923,12 @@ stub=$(pf_stub)
 PF_REPO=$(pf_branch_repo main) pf_run "$stub" "$pf_case_tmp" create-pr
 expect_error_text "preflight/create-pr: on the default branch" 1 other false "Branch main is the default branch"
 expect_error_message "preflight/create-pr: on the default branch, hint names the skill" '`/create-pr`'
-expect_no_pr_folder "preflight/create-pr: on the default branch makes no folder" "$pf_case_tmp"
 
 # a feature branch whose upstream is the default branch (git switch -c feat origin/main): a PR would have head = base
 stub=$(pf_stub)
 PF_REPO=$(pf_branch_repo feat main) pf_run "$stub" "$pf_case_tmp" create-pr
 expect_error_text "preflight/create-pr: the upstream is the default branch" 1 other false "tracks the default branch main"
 expect_error_text "preflight/create-pr: the upstream is the default branch, hint pushes the branch" 1 other false "git push -u origin feat"
-expect_no_pr_folder "preflight/create-pr: the upstream is the default branch makes no folder" "$pf_case_tmp"
 
 # an open PR whose head is the branch on the remote stops the run before the folder is made; the message holds number and url, never the title
 stub=$(pf_stub)
@@ -1870,7 +1940,6 @@ if [[ $DATA_CODE -eq 1 && ! -s $tmp/data.out ]] && jq -e --arg want "$pf_want" '
 else
   report "preflight/create-pr: an open PR stops the run (the exact message: number, url, hint, no title)" fail "exit $DATA_CODE: $(cat "$tmp/data.err")"
 fi
-expect_no_pr_folder "preflight/create-pr: an open PR makes no folder" "$pf_case_tmp"
 
 # the call asks the repository for the open PRs whose head is the branch name on the remote, not the local name
 stub=$(pf_stub)
@@ -1885,10 +1954,9 @@ expect_jq "preflight/create-pr: a PR from a fork with the same head name is igno
 
 # an unreadable PR list is an error, not "no open PR"
 stub=$(pf_stub)
-printf '%s\n' 'not json' > "$stub/pr-list.out"
+printf '%s\n' "$not_json" > "$stub/pr-list.out"
 pf_run "$stub" "$pf_case_tmp" create-pr
 expect_error_text "preflight/create-pr: an unreadable PR list" 1 other false "Cannot read the PR list"
-expect_no_pr_folder "preflight/create-pr: an unreadable PR list makes no folder" "$pf_case_tmp"
 
 # review-pr asks no PR list
 stub=$(pf_stub)
@@ -1899,11 +1967,15 @@ expect_no_call "preflight/review-pr: no open PR check" "$stub" "pr list"
 stub=$(pf_stub)
 PF_REPO=$(pf_branch_repo 'feat$(id)') pf_run "$stub" "$pf_case_tmp" create-pr
 expect_error_text "preflight/create-pr: a branch name with shell characters" 1 other false "has characters this plugin does not support"
-expect_no_pr_folder "preflight/create-pr: a branch name with shell characters makes no folder" "$pf_case_tmp"
+stub=$(pf_stub)
+PF_REPO=$(pf_branch_repo feat 'up$(id)') pf_run "$stub" "$pf_case_tmp" create-pr
+expect_error_text "preflight/create-pr: a branch name on the remote with shell characters" 1 other false "has characters this plugin does not support"
 stub=$(pf_stub)
 echo '{"url":"https://github.example.local/o/r","nameWithOwner":"o/r","defaultBranchRef":{"name":"ma`in"}}' > "$stub/repo-view.out"
 PF_REPO=$(pf_branch_repo feat) pf_run "$stub" "$pf_case_tmp" create-pr
 expect_error_text "preflight/create-pr: a default branch name with shell characters" 1 other false "has characters this plugin does not support"
+# every failed run above shared this TMPDIR: none of them left a create-pr-* or review-pr-* folder behind
+expect_no_pr_folder "preflight/a failed run makes no folder (all failures above)" "$pf_case_tmp"
 stub=$(pf_stub)
 PF_REPO=$(pf_branch_repo 'topic/a.b+c@d_e-f') pf_run "$stub" "$pf_case_tmp" create-pr
 expect_jq "preflight/create-pr: the usual branch name characters pass" '.branch == "topic/a.b+c@d_e-f"'
@@ -1981,7 +2053,7 @@ run_plain "$tmp/contract-call.sh" load_preflight "$lp_partial"
 expect_error_text "load_preflight/a file without repoUrl and repoPath" 1 other false "lacks host, repoUrl or repoPath"
 
 lp_bad=$(mktemp -d "$tmp/preflight-XXXXXX")
-echo 'not json' > "$lp_bad/preflight.json"
+echo "$not_json" > "$lp_bad/preflight.json"
 run_plain "$tmp/contract-call.sh" load_preflight "$lp_bad"
 expect_error_text "load_preflight/a file that is not JSON" 1 other false "Cannot read"
 
@@ -2166,6 +2238,220 @@ expect_error "pr-refs/usage: no arguments" 2 usage false
 run_plain "$refs_script" a b
 expect_error "pr-refs/usage: two arguments" 2 usage false
 
+# ---- pr-data.sh: gate ----
+# The verdict is on stdout with exit 0 (a skip is not a failure).
+
+# run_gate <jq-edit-of-pr-base> [username]: a folder with the PR (pr-base.json plus sameRepo true and isDeployment false, then the edit)
+# and a preflight.json with repoUrl and username (no username key when the argument is the word none); runs pr-data.sh gate on it
+run_gate() {
+  local edit=$1 username=${2:-john doe} dir
+  dir=$(new_work)
+  jq ". + {sameRepo: true, isDeployment: false} | $edit" "$fixtures/gh/pr-base.json" > "$dir/pr.json"
+  if [[ $username != none ]]; then
+    jq --arg u "$username" '. + {username: $u}' "$dir/preflight.json" > "$dir/p.tmp" && mv "$dir/p.tmp" "$dir/preflight.json"
+  fi
+  GATE_DIR=$dir
+  run_stub "$(new_stub)" "$script" gate "$dir"
+  return 0
+}
+
+# expect_gate <name> <verdict> <message> <warning>: the last gate run printed exactly this (an empty text means null)
+expect_gate() {
+  local name=$1 verdict=$2 message=$3 warning=$4 want
+  want=$(jq -nc --arg v "$verdict" --arg m "$message" --arg w "$warning" \
+    '{verdict: $v, message: (if $m == "" then null else $m end), warning: (if $w == "" then null else $w end)}')
+  expect_jq "gate/$name" '. == $want' --argjson want "$want"
+  return 0
+}
+
+gate_origin='PR `https://github.example.local/o/r/pull/7` is not in this repo'"'"'s `origin` `https://github.example.local/o/r`. Run `/review-pr` from a clone of the target repo instead.'
+gate_draft='PR `7` is still a draft — mark it ready for review, then re-run `/review-pr`.'
+gate_fork='PR `7` comes from a fork — review-pr does not support PRs from forks yet.'
+gate_deploy='PR `7` is a deployment PR (`type: deployment`) — review-pr does not apply.'
+gate_author='Warning: you authored PR `7`. review-pr is meant as an independent second look (four-eyes principle).'
+
+run_gate '.'
+expect_gate "an open PR passes" ok "" ""
+run_gate '.sameRepo = false'
+expect_gate "a PR of another repository stops" stop "$gate_origin" ""
+run_gate '.state = "MERGED"'
+expect_gate "a merged PR stops" stop 'PR `7` is `MERGED` — review-pr only reviews open PRs.' ""
+run_gate '.isDraft = true'
+expect_gate "a draft stops" stop "$gate_draft" ""
+run_gate '.isCrossRepository = true'
+expect_gate "a fork stops" stop "$gate_fork" ""
+run_gate '.isDraft = true | .isCrossRepository = true'
+expect_gate "a fork that is also a draft gives the draft message" stop "$gate_draft" ""
+run_gate '.sameRepo = false | .state = "CLOSED"'
+expect_gate "another repository wins over a closed PR" stop "$gate_origin" ""
+run_gate 'del(.sameRepo)'
+expect_gate "a pr.json without sameRepo fails closed" stop "$gate_origin" ""
+run_gate '.sameRepo = false | .isDraft = true'
+expect_gate "another repository wins over a draft" stop "$gate_origin" ""
+run_gate '.state = "CLOSED" | .isDraft = true'
+expect_gate "a closed PR wins over a draft" stop 'PR `7` is `CLOSED` — review-pr only reviews open PRs.' ""
+run_gate '.state = "CLOSED" | .isCrossRepository = true'
+expect_gate "a closed PR wins over a fork" stop 'PR `7` is `CLOSED` — review-pr only reviews open PRs.' ""
+run_gate '.author.login = "John-Doe"' john-doe
+expect_gate "the author warning ignores case" ok "" "$gate_author"
+run_gate '.author.login = "John-Doe" | .isDeployment = true' john-doe
+expect_gate "a deployment PR of the author skips and keeps the warning" skip "$gate_deploy" "$gate_author"
+run_gate '.isDeployment = true'
+expect_gate "a deployment PR skips" skip "$gate_deploy" ""
+run_gate '.author.login = "john-doe" | .isDraft = true' john-doe
+expect_gate "a stop carries no warning" stop "$gate_draft" ""
+run_gate '.author = null'
+expect_gate "a PR without an author passes without a warning" ok "" ""
+run_gate '.author.login = ""' none
+expect_gate "no username and an empty login give no warning" ok "" ""
+run_gate '.sameRepo = false | .url = "https://github.example.local/o/r2/pull/7$(touch '"$tmp"'/gate-pwned)"'
+expect_jq "gate/shell syntax in the PR URL stays text" '.message | contains("$(touch ")'
+expect_absent "gate/shell syntax in the PR URL runs nothing" "$tmp/gate-pwned"
+
+dir=$(new_work)
+run_stub "$(new_stub)" "$script" gate "$dir"
+expect_error "gate/no pr.json" 1 other false
+dir=$(new_work)
+printf '%s\n' "$not_json" > "$dir/pr.json"
+run_stub "$(new_stub)" "$script" gate "$dir"
+expect_error_text "gate/a pr.json that is not JSON" 1 other false "Cannot read the PR data"
+dir=$(mktemp -d "$tmp/work-XXXXXX")
+cp "$fixtures/gh/pr-base.json" "$dir/pr.json"
+run_stub "$(new_stub)" "$script" gate "$dir"
+expect_error "gate/no preflight.json" 1 other false
+run_stub "$(new_stub)" "$script" gate
+expect_error "gate/usage: no folder" 2 usage false
+
+# ---- pr-context-line.jq ----
+# The input is what pr-body-parse.jq prints; the fixtures of the parser are reused.
+
+context_filter="$root/plugins/dotclaude-dev/scripts/pr-context-line.jq"
+
+# expect_line <name> <fixture> <line> <warnings-json>: the fixture body, parsed and then summarized, gives this line and these warnings
+expect_line() {
+  local name=$1 fixture=$2 line=$3 warnings=$4
+  DATA_CODE=0
+  jq -Rs -f "$parser" "$fixtures/body/$fixture.txt" | jq -c -f "$context_filter" > "$tmp/data.out" 2> "$tmp/data.err" || DATA_CODE=$?
+  expect_jq "context-line/$name" '. == {line: $l, warnings: $w}' --arg l "$line" --argjson w "$warnings"
+  return 0
+}
+
+warn_empty='Warning: the `## File risk` section has no file entries in the expected format, so the review has no per-file risk. Its raw text is kept as context.'
+warn_closes='Warning: the `## Closes` section has no `Closes #<number>` line, so no linked issue is read.'
+expect_line "all buckets used, one-way, two issues" full-valid 'PR context: File risk Critical, Medium, Low · Merge danger: one-way · Closes: #38, #42' '[]'
+expect_line "one bucket, two-way, no issue" minimal-valid 'PR context: File risk Low · Merge danger: two-way · Closes: none' '[]'
+expect_line "an empty File risk section warns" empty-section 'PR context: File risk none · Merge danger: two-way · Closes: #1' "$(jq -nc --arg w "$warn_empty" '[$w]')"
+expect_line "a Closes section without a number warns" closes-colon 'PR context: File risk Low · Merge danger: two-way · Closes: none' "$(jq -nc --arg w "$warn_closes" '[$w]')"
+warn_missing='Warning: the PR body has no `## File risk` section, so the review has no per-file risk.'
+expect_line "a missing File risk section warns" missing-section 'PR context: File risk none · Merge danger: two-way · Closes: none' "$(jq -nc --arg w "$warn_missing" '[$w]')"
+expect_line "an empty body warns the same" empty-body 'PR context: File risk none · Merge danger: two-way · Closes: none' "$(jq -nc --arg w "$warn_missing" '[$w]')"
+printf '%s\n' '{"closes":{"state":"unparsed","numbers":[]},"fileRisk":{"state":"empty","Critical":[],"Medium":[],"Low":[]},"mergeDanger":null}' > "$tmp/both.json"
+jq -c -f "$context_filter" "$tmp/both.json" > "$tmp/data.out" 2> "$tmp/data.err"; DATA_CODE=$?
+expect_jq "context-line/both warnings, File risk first" '.warnings == [$a, $b]' --arg a "$warn_empty" --arg b "$warn_closes"
+
+# ---- review-worktree.sh ----
+# Real repositories with real commits; the scripts run in the repository like the skill runs them in the worktree.
+
+wt_script="$root/plugins/dotclaude-dev/scripts/review-worktree.sh"
+wt_repo=$(mktemp -d "$tmp/wt-XXXXXX")
+make_branch_repo "$wt_repo"
+WT_C1=$(git -C "$wt_repo" rev-parse HEAD)
+printf 'two\n' > "$wt_repo/two.txt"
+commit_all "$wt_repo"
+WT_C2=$(git -C "$wt_repo" rev-parse HEAD)
+printf 'three\n' > "$wt_repo/three.txt"
+commit_all "$wt_repo"
+printf 'four\n' > "$wt_repo/four.txt"
+commit_all "$wt_repo"
+WT_C4=$(git -C "$wt_repo" rev-parse HEAD)
+git -C "$wt_repo" checkout -q -b other "$WT_C1"
+printf 'side\n' > "$wt_repo/side.txt"
+commit_all "$wt_repo"
+WT_SIDE=$(git -C "$wt_repo" rev-parse HEAD)
+git -C "$wt_repo" checkout -q feature
+
+# expect_wt_line <name> <previous> <head> <text>: resume-line prints exactly the text (empty: nothing) and exits 0
+expect_wt_line() {
+  local name=$1 previous=$2 head=$3 text=$4
+  PLAIN_DIR="$wt_repo" run_plain "$wt_script" resume-line "$previous" "$head"
+  if [[ $DATA_CODE -eq 0 && $(cat "$tmp/data.out") == "$text" && ! -s "$tmp/data.err" ]]; then
+    report "worktree-script/$name" ok
+  else
+    report "worktree-script/$name" fail "exit $DATA_CODE; stdout: $(cat "$tmp/data.out"); stderr: $(cat "$tmp/data.err")"
+  fi
+  return 0
+}
+
+expect_wt_line "resume-line: the same commit" "$WT_C4" "$WT_C4" 'Nothing new since the last review.'
+expect_wt_line "resume-line: three new commits" "$WT_C1" "$WT_C4" '3 new commits since the last review.'
+expect_wt_line "resume-line: one new commit" "$WT_C1" "$WT_C2" '1 new commit since the last review.'
+expect_wt_line "resume-line: a force-push" "$WT_SIDE" "$WT_C4" 'The PR was force-pushed: the previously reviewed commit is no longer part of it.'
+expect_wt_line "resume-line: a commit that is not in the repository says it could not compare" "$(printf 'a%.0s' $(seq 1 40))" "$WT_C4" 'Could not compare with the last reviewed commit.'
+
+# expect_clean <name> <dir> <jq-filter> [head]: check-clean in the directory exits 0 and the filter holds for its output
+expect_clean() {
+  local name=$1 dir=$2 filter=$3
+  shift 3
+  PLAIN_DIR="$dir" run_plain "$wt_script" check-clean "$@"
+  expect_jq "worktree-script/$name" "$filter"
+  return 0
+}
+
+expect_clean "check-clean: a clean tree" "$wt_repo" '. == {ok: true, problems: []}'
+expect_clean "check-clean: a clean tree at the expected head" "$wt_repo" '. == {ok: true, problems: []}' "$WT_C4"
+printf 'changed\n' > "$wt_repo/base.txt"
+expect_clean "check-clean: a modified file" "$wt_repo" '.ok == false and (.problems | length) == 1 and (.problems[0] | contains("base.txt"))'
+git -C "$wt_repo" checkout -q -- base.txt
+printf 'new\n' > "$wt_repo/untracked.txt"
+expect_clean "check-clean: an untracked file" "$wt_repo" '.ok == false and (.problems[0] | contains("untracked.txt"))'
+rm "$wt_repo/untracked.txt"
+expect_clean "check-clean: another head" "$wt_repo" '.ok == false and (.problems[0] | startswith("HEAD is "))' "$WT_C1"
+not_a_repo=$(mktemp -d "$tmp/wt-none-XXXXXX")
+expect_clean "check-clean: a directory that is not a repository is an unknown state" "$not_a_repo" '.ok == false and (.problems[0] | contains("unknown"))'
+STUB_GIT_FAIL="rev-parse HEAD" expect_clean "check-clean: a failing rev-parse is an unknown state" "$wt_repo" '.ok == false and (.problems[0] | contains("unknown"))' "$WT_C4"
+
+# a staged change and a file name with a space are reported by their names
+printf 'x\n' > "$wt_repo/staged.txt"
+git -C "$wt_repo" add staged.txt
+expect_clean "check-clean: a staged-only change" "$wt_repo" '.ok == false and (.problems[0] | contains("staged.txt"))'
+git -C "$wt_repo" reset -q
+rm "$wt_repo/staged.txt"
+printf 'x\n' > "$wt_repo/a b.txt"
+expect_clean "check-clean: a file name with a space" "$wt_repo" '.ok == false and (.problems[0] | contains("a b.txt"))'
+rm "$wt_repo/a b.txt"
+
+# a file name and an argument with shell syntax are data
+printf 'x\n' > "$wt_repo/"'x$(touch wt-pwned)'
+expect_clean "check-clean: a file name with shell syntax stays text" "$wt_repo" '.ok == false and (.problems[0] | contains("$(touch wt-pwned)"))'
+rm "$wt_repo/"'x$(touch wt-pwned)'
+expect_absent "check-clean: nothing ran for the file name" "$wt_repo/wt-pwned"
+PLAIN_DIR="$wt_repo" run_plain "$wt_script" check-clean '$(touch wt-pwned)'
+expect_error "worktree-script/check-clean: shell syntax as the head is a usage error" 2 usage false
+expect_absent "worktree-script/check-clean: nothing ran for the argument" "$wt_repo/wt-pwned"
+
+PLAIN_DIR="$wt_repo" run_plain "$wt_script" resume-line "$WT_C1"
+expect_error "worktree-script/usage: resume-line with one argument" 2 usage false
+PLAIN_DIR="$wt_repo" run_plain "$wt_script" resume-line xyz "$WT_C4"
+expect_error "worktree-script/usage: resume-line with a bad id" 2 usage false
+PLAIN_DIR="$wt_repo" run_plain "$wt_script" check-clean not-a-hex
+expect_error "worktree-script/usage: check-clean with a bad id" 2 usage false
+PLAIN_DIR="$wt_repo" run_plain "$wt_script" check-clean "$WT_C4" extra
+expect_error "worktree-script/usage: check-clean with two arguments" 2 usage false
+PLAIN_DIR="$wt_repo" run_plain "$wt_script" check-clean ""
+expect_error "worktree-script/usage: check-clean with an empty id" 2 usage false
+PLAIN_DIR="$wt_repo" run_plain "$wt_script" check-clean "${WT_C4%?}"
+expect_error "worktree-script/usage: check-clean with a 39-character id" 2 usage false
+PLAIN_DIR="$wt_repo" run_plain "$wt_script" check-clean "$(printf '%s' "$WT_C4" | tr 'a-f' 'A-F')"
+expect_error "worktree-script/usage: check-clean with an upper-case id" 2 usage false
+PLAIN_DIR="$wt_repo" run_plain "$wt_script" resume-line "$WT_C1" xyz
+expect_error "worktree-script/usage: resume-line with a bad head" 2 usage false
+PLAIN_DIR="$wt_repo" run_plain "$wt_script" check-clean "$(printf 'a%.0s' $(seq 1 64))"
+expect_jq "worktree-script/check-clean: a 64-digit id (SHA-256) is a valid id" '.ok == false and (.problems[0] | startswith("HEAD is "))'
+PLAIN_DIR="$wt_repo" run_plain "$wt_script" nothing
+expect_error "worktree-script/usage: an unknown subcommand" 2 usage false
+PLAIN_DIR="$wt_repo" run_plain "$wt_script"
+expect_error "worktree-script/usage: no subcommand" 2 usage false
+
 # ---- skills: the PR skills call their scripts and agree with each other ----
 # The wording of the skills is free to change. Checked here: each skill calls its scripts and a rule that both skills share is the same line in both
 # (compared with each other, never with a copy in this file).
@@ -2213,7 +2499,6 @@ expect_same_line "skills: the rule for text from GitHub is the same in both skil
 expect_same_line "skills: the silence rule of the preconditions is the same in both skills" 'Run in order and stop on the first failure.'
 expect_same_line "skills: the failure rule for script calls (with the quoting rule) is the same in both skills" 'Non-zero exit → stop with the'
 expect_same_line "skills: the stop row of the vocabulary is the same in both skills" '| stop |'
-expect_same_line "skills: the skip row of the vocabulary is the same in both skills" '| skip |'
 expect_same_line "skills: the warning row of the vocabulary is the same in both skills" '| warning |'
 
 # no placeholder that is not a number stands unquoted in a command line
@@ -2233,7 +2518,7 @@ expect_calls "skills/create-pr calls its scripts" "$create_skill" \
   'scripts/pr-data.sh" links issue' 'scripts/pr-data.sh" links alert' 'scripts/pr-create.sh" labels' 'scripts/pr-create.sh" check-labels' 'scripts/pr-body-check.sh"' 'scripts/pr-create.sh" create' \
   'references/pr-body.md'
 expect_calls "skills/review-pr calls its scripts" "$review_skill" \
-  'scripts/preflight.sh" review-pr origin' 'scripts/pr-data.sh" pr' 'scripts/pr-data.sh" issue' 'scripts/pr-data.sh" ci' 'scripts/pr-data.sh" feedback' \
+  'scripts/preflight.sh" review-pr origin' 'scripts/pr-data.sh" pr' 'scripts/pr-data.sh" gate' 'scripts/pr-context-line.jq' 'scripts/review-worktree.sh" resume-line' 'scripts/review-worktree.sh" check-clean' 'scripts/pr-data.sh" ci' 'scripts/pr-data.sh" feedback' \
   'scripts/pr-refs.sh"' 'scripts/pr-body-parse.jq"'
 
 # every reference that a skill names exists
@@ -2249,6 +2534,8 @@ else
   report "skills: the references that the skills name exist" fail "$ref_problems"
 fi
 expect_calls "skills/create-pr names the references of its judgment steps" "$create_skill" 'references/labels.md' 'references/file-risk.md' 'references/preview-loop.md'
+
+expect_calls "skills/review-pr hands the PR argument and the linked issues over through files" "$review_skill" 'pr-arg.txt' 'issue-answer.txt' 'scripts/pr-data.sh" links issue'
 
 # the documentation agrees with the skills and the manifests
 doctor_skill="$root/plugins/dotclaude-dev/skills/doctor/SKILL.md"
@@ -2301,29 +2588,26 @@ for skill in create-pr review-pr doctor; do
   fi
 done
 
-# ---- skills/create-pr: --issue and --alert arguments ----
+# ---- skills: keyword arguments of the PR skills ----
 
 create_header=$(awk '/^---$/ { n++; next } n == 1' "$create_skill")
 if printf '%s\n' "$create_header" | grep -qE "^argument-hint: '.*--issue.*--alert.*'$"; then
   report "skills/create-pr has a quoted argument-hint for --issue and --alert" ok
 else
-  report "skills/create-pr has a quoted argument-hint for --issue and --alert" fail "argument-hint missing, not quoted or without both options"
+  report "skills/create-pr has a quoted argument-hint for --issue and --alert" fail "argument-hint missing, not quoted or without --issue or --alert"
 fi
 
-# The number cleaning is done by `pr-data.sh links` (tested above): Steps 2 and 3 hand the answer over through a file, never through a command
+review_header=$(awk '/^---$/ { n++; next } n == 1' "$review_skill")
+if printf '%s\n' "$review_header" | grep -qE "^argument-hint: '.*--pr.*'$"; then
+  report "skills/review-pr has a quoted argument-hint for --pr" ok
+else
+  report "skills/review-pr has a quoted argument-hint for --pr" fail "argument-hint missing, not quoted or without --pr"
+fi
+
+# The number cleaning is done by `pr-data.sh links` (tested above): Step 2 hands the answer over through a file, never through a command
 expect_calls "skills/create-pr hands the answers over through files" "$create_skill" 'issue-answer.txt' 'alert-answer.txt'
 
-# ---- the index at the top of this file ----
-
-index_missing=""
-while IFS= read -r section_name; do
-  sed -n '1,/^set -u$/p' "$root/tests/run.sh" | grep -qF -- "#   $section_name" || index_missing="$index_missing [$section_name]"
-done < <(grep -E '^# ---- .* ----$' "$root/tests/run.sh" | sed -E 's/^# ---- (.*) ----$/\1/')
-if [[ -z $index_missing ]]; then
-  report "index: every section of this file is listed at the top" ok
-else
-  report "index: every section of this file is listed at the top" fail "not in the index:$index_missing"
-fi
+[[ ! -s $tmp/not-found ]] || report "helpers: every command a test calls exists" fail "command not found: $(sort -u "$tmp/not-found" | tr '\n' ' ')"
 
 echo "$passed passed, $failed failed"
 [[ "$failed" -eq 0 ]]

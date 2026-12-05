@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # GitHub reads of review-pr behind one error contract.
 # Host, repository URL and repository path come from <pr-dir>/preflight.json (written by preflight.sh).
-#   pr-data.sh pr <pr-arg> <pr-dir>
-#       <pr-arg> is a PR number or a URL (http:// or https://), anything else is a usage error;
-#       one gh pr view with all PR fields (including CI rollup, comments, reviews) plus the base commit;
-#       writes <pr-dir>/pr.json and <pr-dir>/body.txt, prints pr.json without the bulky fields
+#   pr-data.sh pr <pr-dir>
+#       the PR number or URL as the user typed it is in <pr-dir>/pr-arg.txt (written by the skill, never put into a command: it can
+#       hold quotes and backticks); a number or a URL (http:// or https://, the scheme in any case, no spaces), anything else is a usage error;
+#       one gh pr view with all PR fields (including CI rollup, comments, reviews); a second call (gh api, only when the PR is on
+#       the host of origin) reads the base commit. writes <pr-dir>/pr.json (the gh fields plus sameRepo, isDeployment and baseRefOid,
+#       which is null for a PR on another host) and <pr-dir>/body.txt, prints pr.json without the bulky fields
 #   pr-data.sh issue <issue-number> <pr-dir>
 #       writes <pr-dir>/issue-<issue-number>.json, prints "#<number> <title> (<STATE>)"
 #   pr-data.sh alert <alert-number> <pr-dir>
@@ -18,8 +20,14 @@
 #       status "none" (N/A), "invalid" (anything else than numbers, or only zeros) or "ok";
 #       items [{number, state, title, open}] (title: the issue title, for an alert its rule id; open: issue OPEN, alert open);
 #       notFound [number]: numbers GitHub does not have (not_found of that call). Any other failure ends the script as usual.
+#   pr-data.sh gate <pr-dir>
+#       reads <pr-dir>/pr.json (after pr) and the repository URL and login of <pr-dir>/preflight.json and prints one line
+#       {verdict, message, warning}, exit 0 in every case: a verdict is not a failure, so contract.sh gets no new error class.
+#       verdict "stop" (not in this repository, not OPEN, a draft, from a fork; checked in this order, a stop carries no warning),
+#       "skip" (a deployment PR) or "ok"; message the text to print for stop and skip, else null;
+#       warning the line for a PR authored by the user running the skill (login equal ignoring case), else null.
 #   pr-data.sh ci <pr-dir>
-#       reads <pr-dir>/pr.json, prints {passed, failed, pending}
+#       reads <pr-dir>/pr.json, prints {passed: <count>, failed: [check names], pending: [check names]}
 #   pr-data.sh feedback <pr-number> <pr-dir>
 #       reads comments and reviews from <pr-dir>/pr.json, fetches the inline comments,
 #       writes <pr-dir>/feedback.json, prints the counts
@@ -28,7 +36,7 @@
 set -u -o pipefail
 
 SCRIPT="pr-data.sh"
-SUBCOMMANDS='pr|issue|alert|links|ci|feedback'
+SUBCOMMANDS='pr|issue|alert|links|gate|ci|feedback'
 # shellcheck source=contract.sh
 source "$(dirname "${BASH_SOURCE[0]}")/contract.sh"
 
@@ -40,10 +48,17 @@ require_pr_json() {
 }
 
 cmd_pr() {
-  local pr_arg=$1 dir=$2 json body repo_path number base pr_host
-  # only a number or a URL: anything else (--web, a branch name, #42) would reach gh as a flag or a different lookup
-  [[ $pr_arg =~ ^[0-9]+$ || $pr_arg =~ ^https?:// ]] || usage
+  local dir=$1 pr_arg scheme json body repo_path number base pr_host
   load_preflight "$dir"
+  [[ -f $dir/pr-arg.txt ]] || die "pr-arg.txt" "Folder $dir has no pr-arg.txt. Write the PR number or URL first."
+  pr_arg=$(sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' "$dir/pr-arg.txt" 2> /dev/null) || die "pr-arg.txt" "Cannot read $dir/pr-arg.txt."
+  # the scheme of a URL is case-insensitive (HTTPS://...): gh gets it in lower case
+  scheme=${pr_arg%%://*}
+  if [[ $pr_arg == *://* && $scheme =~ ^[Hh][Tt][Tt][Pp][Ss]?$ ]]; then
+    pr_arg=$(printf '%s' "$scheme" | tr '[:upper:]' '[:lower:]')://${pr_arg#*://}
+  fi
+  # only a number or a URL: anything else (--web, a branch name, #42) would reach gh as a flag or a different lookup
+  [[ $pr_arg =~ ^[0-9]+$ || $pr_arg =~ ^https?://[^[:space:]]+$ ]] || usage
   run_gh "PR $pr_arg" pr view "$pr_arg" --repo "$REPO_URL" \
     --json number,url,title,body,labels,files,author,state,isDraft,isCrossRepository,baseRefName,headRefName,headRefOid,additions,deletions,changedFiles,statusCheckRollup,comments,reviews
   json=$OUT
@@ -112,11 +127,11 @@ links_output() {
 }
 
 cmd_links() {
-  local kind=$1 dir=$2 file answer re numbers number code line item stderr_file items="" missing=""
+  local kind=$1 dir=$2 file answer re numbers number code item stderr_file items="" missing=""
   [[ $kind == issue || $kind == alert ]] || usage
   file="$dir/$kind-answer.txt"
   [[ -f $file ]] || die "$kind-answer.txt" "Folder $dir has no $kind-answer.txt. Write the answer of the author first."
-  answer=$(sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' "$file")
+  answer=$(sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' "$file" 2> /dev/null) || die "$kind-answer.txt" "Cannot read $file."
   if [[ $(printf '%s' "$answer" | tr '[:upper:]' '[:lower:]') == "n/a" ]]; then
     links_output none "" ""
     return 0
@@ -130,10 +145,11 @@ cmd_links() {
     return 0
   fi
   stderr_file=$(mktemp "$TEMP_BASE/stderr-XXXXXX" 2> /dev/null) || die "$kind-answer.txt" "Cannot create a file in $TEMP_BASE."
-  # shortcut: one call after the other (the skill may have run them in parallel), a typical answer has one to three numbers
+  # shortcut: one call after the other, a typical answer has one to three numbers; run them in parallel if answers get long
   for number in $numbers; do
     code=0
-    line=$("cmd_$kind" "$number" "$dir" 2> "$stderr_file") || code=$?
+    # a subshell: the cmd_ functions end with exit on failure, and not found (11) is handled below
+    ("cmd_$kind" "$number" "$dir") > /dev/null 2> "$stderr_file" || code=$?
     if [[ $code -eq 0 ]]; then
       if [[ $kind == issue ]]; then
         item=$(jq -c '{number, state, title, open: (.state == "OPEN")}' "$dir/issue-$number.json" 2> /dev/null)
@@ -150,6 +166,35 @@ cmd_links() {
     fi
   done
   links_output ok "$items" "$missing"
+  return 0
+}
+
+cmd_gate() {
+  local dir=$1 username
+  load_preflight "$dir"
+  require_pr_json "$dir" "gate"
+  username=$(jq -r '.username // ""' "$dir/preflight.json" 2> /dev/null) || die "gate" "Cannot read $dir/preflight.json."
+  # \u0027 is the apostrophe of "repo's": the program is in single quotes
+  jq -c --arg repo "$REPO_URL" --arg username "$username" '
+    def stop($m): {verdict: "stop", message: $m, warning: null};
+    (.number | @text) as $n
+    | if .sameRepo != true then
+        stop("PR `\(.url)` is not in this repo\u0027s `origin` `\($repo)`. Run `/review-pr` from a clone of the target repo instead.")
+      elif .state != "OPEN" then
+        stop("PR `\($n)` is `\(.state)` — review-pr only reviews open PRs.")
+      elif .isDraft == true then
+        stop("PR `\($n)` is still a draft — mark it ready for review, then re-run `/review-pr`.")
+      elif .isCrossRepository == true then
+        stop("PR `\($n)` comes from a fork — review-pr does not support PRs from forks yet.")
+      else
+        ((.author.login // "") as $login
+          | if $username != "" and $login != "" and ($login | ascii_downcase) == ($username | ascii_downcase)
+            then "Warning: you authored PR `\($n)`. review-pr is meant as an independent second look (four-eyes principle)."
+            else null end) as $warning
+        | if .isDeployment == true
+          then {verdict: "skip", message: "PR `\($n)` is a deployment PR (`type: deployment`) — review-pr does not apply.", warning: $warning}
+          else {verdict: "ok", message: null, warning: $warning} end
+      end' "$dir/pr.json" 2> /dev/null || die "gate" "Cannot read the PR data in $dir/pr.json."
   return 0
 }
 
@@ -193,10 +238,11 @@ main() {
   local cmd=${1:-}
   [[ $# -gt 0 ]] && shift
   case $cmd in
-    pr) [[ $# -eq 2 ]] || usage; cmd_pr "$@" ;;
+    pr) [[ $# -eq 1 ]] || usage; cmd_pr "$@" ;;
     issue) [[ $# -eq 2 ]] || usage; cmd_issue "$@" ;;
     alert) [[ $# -eq 2 ]] || usage; cmd_alert "$@" ;;
     links) [[ $# -eq 2 ]] || usage; cmd_links "$@" ;;
+    gate) [[ $# -eq 1 ]] || usage; cmd_gate "$@" ;;
     ci) [[ $# -eq 1 ]] || usage; cmd_ci "$@" ;;
     feedback) [[ $# -eq 2 ]] || usage; cmd_feedback "$@" ;;
     *) usage ;;

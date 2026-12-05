@@ -17,14 +17,14 @@ Then run `/dotclaude-dev:doctor` inside the repository you want to use.
 | --- | --- | --- |
 | `doctor` | stable | Checks the prerequisites below (plugins, CLI tools, the GitHub login, environment variables) and offers to install or enable missing plugins. CLI tools, the login and environment variables are only reported, never fixed. |
 | `create-pr` | in development | Creates a pull request for the current branch: one preflight call, then it asks for linked issues and CodeQL alerts, infers labels, title and a body with a per-file risk section, shows one preview and creates the PR with `gh`. |
-| `review-pr` | in development | Prepares the review of an open PR created with `create-pr`: an isolated worktree, the PR context (file risk, merge danger, linked issues, CI status, prior feedback) and a listing of the changed files. The review itself (angles, findings, comments) is not implemented yet. |
+| `review-pr` | in development | Prepares the review of an open PR whose body has a `## File risk` section: an isolated worktree, the PR context (file risk, merge danger, linked issues, CI status, prior feedback) and a listing of the changed files. The review itself (angles, findings, comments) is not implemented yet. |
 
 A skill moves from "in development" to "stable" when a real end-to-end run has passed.
 
 ### Arguments
 
 - `create-pr [--issue <numbers or N/A>] [--alert <numbers or N/A>]` — numbers are comma-separated. Given, they replace the two questions for issue numbers and CodeQL alert numbers.
-- `review-pr [<pr number or URL>] [<review scope>]` — the scope is a comma-separated list of `pr-review-toolkit` and `plain`. Missing values are asked for.
+- `review-pr [--pr <PR number or URL>]` — a missing PR is asked for.
 - `doctor` — no arguments.
 
 ## How the skills run
@@ -54,5 +54,5 @@ The scripts were tested with git 2.43.0, jq 1.7, gh 2.45.0 and bash 5.2. They ar
 ## Known limitations
 
 - **create-pr:** it only creates a PR. When the branch already has an open PR, it stops. It always targets the default branch (no stacked branches or base option), and a PR from a fork would target the fork itself.
-- **review-pr:** it does not review PRs from forks, drafts and deployment PRs (`type: deployment`). It only prepares the worktree and the context and lists the changed files.
+- **review-pr:** it does not review PRs from forks, drafts and deployment PRs (`type: deployment`).
 - **Updates:** a change in the repository reaches an installed plugin only with a new version (the version in `plugin.json`). The installed copy of 0.5.0 holds no scripts, so `claude --plugin-dir` is the way to try newer text.

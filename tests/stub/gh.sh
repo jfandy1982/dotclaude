@@ -8,9 +8,10 @@
 #   <name>.exit  exit code (default 0)
 #   <name>.args  optional: one text per line, each must appear in the arguments of the call,
 #                otherwise the call fails with exit 97 and says which text is missing (a wrong flag no longer passes)
+#   <name>-<number>.out|err|exit  the same for one number of the call (issue-view-12, api-alerts-3); wins over <name>
 # Every call is appended to $STUB_GH_DIR/calls.log.
 gh() {
-  local name code=0 endpoint segment segment_name="" text skip
+  local name code=0 endpoint segment segment_name="" text skip number=""
   local -a shift_args
   case ${1:-} in
     api)
@@ -29,14 +30,21 @@ gh() {
       done
       endpoint=${endpoint%%\?*}
       for segment in $(printf '%s' "$endpoint" | tr '/' ' '); do
-        [[ $segment =~ ^[0-9]+$ ]] || segment_name=$segment
+        if [[ $segment =~ ^[0-9]+$ ]]; then number=$segment; else segment_name=$segment; fi
       done
       if [[ -n $segment_name ]] && ls "$STUB_GH_DIR/api-$segment_name".* > /dev/null 2>&1; then
         name="api-$segment_name"
       fi
       ;;
-    *) name="${1:-}-${2:-}" ;;
+    *)
+      name="${1:-}-${2:-}"
+      [[ ${3:-} =~ ^[0-9]+$ ]] && number=$3
+      ;;
   esac
+  # a file named <name>-<number>.* answers that number only (a mix of found and failing numbers in one answer)
+  if [[ -n $number ]] && ls "$STUB_GH_DIR/$name-$number".* > /dev/null 2>&1; then
+    name="$name-$number"
+  fi
   printf '%s\n' "$*" >> "$STUB_GH_DIR/calls.log"
   if [[ -f $STUB_GH_DIR/$name.args ]]; then
     while IFS= read -r text; do
