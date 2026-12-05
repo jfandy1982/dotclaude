@@ -541,6 +541,42 @@ cp "$fixtures/gh/alert-open.json" "$stub/api-alerts.out"
 run_links "$stub" alert '3'
 expect_links "links/alert: notIssue is always empty" '.notIssue == []'
 
+# URLs of this repository are accepted next to numbers (issue: /issues/<n> or /pull/<n>, alert: /security/code-scanning/<n>)
+stub=$(new_stub)
+cp "$tmp/links-issue-open.json" "$stub/issue-view-12.out"
+jq '.number = 13' "$tmp/links-issue-open.json" > "$stub/issue-view-13.out"
+run_links "$stub" issue 'https://github.example.local/o/r/issues/13, 12'
+expect_links "links/issue: an issue URL and a number in one answer" '.status == "ok" and (.items | map(.number)) == [12, 13] and .notFound == [] and .notIssue == []'
+for good_url in 'HTTPS://GitHub.Example.Local/O/R/issues/12' 'https://github.example.local/o/r/issues/12?x=1#note' 'https://github.example.local/o/r/issues/0012/' ; do
+  stub=$(new_stub)
+  cp "$tmp/links-issue-open.json" "$stub/issue-view.out"
+  run_links "$stub" issue "$good_url"
+  expect_links "links/issue: '$good_url' is the issue 12 of this repository" '.status == "ok" and (.items | map(.number)) == [12]'
+done
+stub=$(new_stub)
+jq '.number = 29 | .url = "https://github.example.local/o/r/pull/29"' "$tmp/links-issue-open.json" > "$stub/issue-view-29.out"
+run_links "$stub" issue 'https://github.example.local/o/r/pull/29'
+expect_links "links/issue: a PR URL is reported as notIssue" '.items == [] and .notIssue == [29]'
+for bad_url in 'https://github.example.local/other/r/issues/12' 'https://github.example.local/o/other/issues/12' 'https://github.com/o/r/issues/12' 'https://github.example.local/o/r/pulls/12' 'https://github.example.local/o/r/issues/abc' 'https://github.example.local/o/r/issues/' 'https://github.example.local/o/r/commit/12' 'https://github.example.local/o/r/security/code-scanning/12' 'github.example.local/o/r/issues/12' '12, https://github.example.local/o/r/issues/'; do
+  stub=$(new_stub)
+  run_links "$stub" issue "$bad_url"
+  expect_links "links/issue: '$bad_url' is invalid, no fetch" '.status == "invalid" and .items == []' no-fetch
+done
+for bad_list in '12,' ',12' '12,,13'; do
+  stub=$(new_stub)
+  run_links "$stub" issue "$bad_list"
+  expect_links "links/issue: '$bad_list' has an empty item, invalid, no fetch" '.status == "invalid"' no-fetch
+done
+stub=$(new_stub)
+cp "$fixtures/gh/alert-open.json" "$stub/api-alerts.out"
+run_links "$stub" alert 'https://github.example.local/o/r/security/code-scanning/3, 3'
+expect_links "links/alert: an alert URL and its number are one item" '(.items | map(.number)) == [3]'
+for bad_alert in 'https://github.example.local/o/r/issues/3' 'https://github.example.local/other/r/security/code-scanning/3' 'https://github.example.local/o/r/security/code-scanning/' 'https://github.example.local/o/r/security/code-scanning/x'; do
+  stub=$(new_stub)
+  run_links "$stub" alert "$bad_alert"
+  expect_links "links/alert: '$bad_alert' is invalid, no fetch" '.status == "invalid"' no-fetch
+done
+
 # a hard failure after a found number ends the run: nothing on stdout, the class of the failure
 stub=$(new_stub)
 cp "$tmp/links-issue-open.json" "$stub/issue-view-12.out"
@@ -830,6 +866,21 @@ cp "$fixtures/gh/pr-base.json" "$stub/pr-view.out"
 cp "$fixtures/gh/pulls.json" "$stub/api-pulls.out"
 run_pr "$stub" 7
 expect_no_call "pr/a PR that exists makes no issues call" "$stub" "issues/"
+
+# a URL must have the shape https://<host>/<owner>/<repo>/pull/<number> (or /issues/<number>); the owner may be an organization
+for bad_shape in 'https://github.example.local/o/r/pulls/28' 'https://github.example.local/o/r' 'https://github.example.local/pull/7' 'https://github.example.local/o/r/pull/abc' 'https://github.example.local/o/r/commit/7'; do
+  shape_stub=$(new_stub)
+  run_pr "$shape_stub" "$bad_shape"
+  expect_error_text "pr/'$bad_shape' is not the URL of a PR" 1 other false "is not the URL of a PR. Expected https://<host>/<owner>/<repo>/pull/<number>"
+  [[ ! -f $shape_stub/calls.log ]] || report "pr/a URL of the wrong shape never reaches gh" fail "$(cat "$shape_stub/calls.log")"
+done
+for good_shape in 'https://github.example.local/my-org/r/pull/7' 'https://github.example.local/o/r/pull/7/files' 'https://github.example.local/o/r/pull/7#issuecomment-1' 'https://github.example.local/o/r/pull/7?diff=split'; do
+  shape_stub=$(new_stub)
+  cp "$fixtures/gh/pr-base.json" "$shape_stub/pr-view.out"
+  cp "$fixtures/gh/pulls.json" "$shape_stub/api-pulls.out"
+  run_pr "$shape_stub" "$good_shape"
+  [[ $DATA_CODE -eq 0 ]] && report "pr/'$good_shape' has the shape of a PR URL" ok || report "pr/'$good_shape' has the shape of a PR URL" fail "$(cat "$tmp/data.err")"
+done
 
 # a number and a PR URL are the two accepted forms
 for good_pr_arg in 7 https://github.example.local/o/r/pull/7; do
