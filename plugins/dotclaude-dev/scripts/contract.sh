@@ -50,6 +50,12 @@ usage() {
   return 0
 }
 
+# not_found_text: succeeds when the captured gh error output says "not found" in one of the ways gh does
+not_found_text() {
+  grep -qiE 'could not resolve to|no pull requests found|not found|HTTP 40[34]|HTTP 410' "$ERR_FILE"
+  return $?
+}
+
 # fail <what> <gh-exit-code>: classify the captured gh error output and exit
 fail() {
   local what=$1 code=$2 first
@@ -60,7 +66,7 @@ fail() {
   if grep -qiE 'rate limit|HTTP 429' "$ERR_FILE"; then
     emit_error rate_limited 12 true "$what" "Could not $VERB $what: GitHub rate limit reached. Wait a few minutes, then $(rerun)."
   fi
-  if grep -qiE 'could not resolve to|no pull requests found|not found|HTTP 40[34]|HTTP 410' "$ERR_FILE"; then
+  if not_found_text; then
     if [[ $VERB == create ]]; then
       emit_error not_found 11 false "$what" "Could not $VERB $what: something it needs was not found, or you have no access. Check the labels, the branch and your access to the repository, then $(rerun)."
     fi

@@ -9,9 +9,10 @@
 #   <name>.args  optional: one text per line, each must appear in the arguments of the call,
 #                otherwise the call fails with exit 97 and says which text is missing (a wrong flag no longer passes)
 #   <name>-<number>.out|err|exit  the same for one number of the call (issue-view-12, api-alerts-3); wins over <name>
+#   <name>.<n>.out|err|exit       the same for the n-th call of the same gh command (pr-view.1.exit, pr-view.2.out)
 # Every call is appended to $STUB_GH_DIR/calls.log.
 gh() {
-  local name code=0 endpoint segment segment_name="" text skip number=""
+  local name code=0 endpoint segment segment_name="" text skip number="" call_no candidate
   local -a shift_args
   case ${1:-} in
     api)
@@ -42,8 +43,23 @@ gh() {
       ;;
   esac
   # a file named <name>-<number>.* answers that number only (a mix of found and failing numbers in one answer)
-  if [[ -n $number ]] && ls "$STUB_GH_DIR/$name-$number".* > /dev/null 2>&1; then
-    name="$name-$number"
+  if [[ -n $number ]]; then
+    for candidate in "$name" "api-$segment_name"; do
+      [[ $candidate != "api-" ]] || continue
+      if ls "$STUB_GH_DIR/$candidate-$number".* > /dev/null 2>&1; then
+        name="$candidate-$number"
+        break
+      fi
+    done
+  fi
+  # a file named <name>.<n>.* answers the n-th call of this gh command only (the first `pr view` fails, the second succeeds)
+  if [[ -f $STUB_GH_DIR/calls.log ]]; then
+    call_no=$(( $(grep -c -- "^${1:-} ${2:-} " "$STUB_GH_DIR/calls.log") + 1 ))
+  else
+    call_no=1
+  fi
+  if ls "$STUB_GH_DIR/$name.$call_no".* > /dev/null 2>&1; then
+    name="$name.$call_no"
   fi
   printf '%s\n' "$*" >> "$STUB_GH_DIR/calls.log"
   if [[ -f $STUB_GH_DIR/$name.args ]]; then

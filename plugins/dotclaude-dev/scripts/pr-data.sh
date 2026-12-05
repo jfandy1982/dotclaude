@@ -4,7 +4,9 @@
 #   pr-data.sh pr <pr-dir>
 #       the PR number or URL as the user typed it is in <pr-dir>/pr-arg.txt (written by the skill, never put into a command: it can
 #       hold quotes and backticks); a number or a URL (http:// or https://, the scheme in any case, no spaces), anything else is a usage error;
-#       one gh pr view with all PR fields (including CI rollup, comments, reviews); a second call (gh api, only when the PR is on
+#       one gh pr view with all PR fields (including CI rollup, comments, reviews). When it says not found, the issues endpoint tells
+#       what the number is: an issue stops with "#N is an issue, not a PR", a PR (for example given as an /issues/ URL) is fetched with its
+#       pull URL; anything else keeps the not found error. A second call (gh api, only when the PR is on
 #       the host of origin) reads the base commit. writes <pr-dir>/pr.json (the gh fields plus sameRepo, isDeployment and baseRefOid,
 #       which is null for a PR on another host) and <pr-dir>/body.txt, prints pr.json without the bulky fields
 #   pr-data.sh issue <issue-number> <pr-dir>
@@ -49,8 +51,26 @@ require_pr_json() {
   return 0
 }
 
+# issue_or_pr <pr-arg>: after "not found" from gh pr view, asks the issues endpoint (it answers for issues and PRs alike) what the number is.
+# Prints "issue <number>" or "pr <html-url>", nothing when it cannot tell (a URL of another host, no answer, 404).
+issue_or_pr() {
+  local arg=$1 path number info url_host answer
+  if [[ $arg =~ ^[0-9]+$ ]]; then
+    path=$REPO_PATH
+    number=$arg
+  else
+    info=$(printf '%s' "$arg" | jq -Rr 'capture("^https?://(?<host>[^/]+)/(?<path>[^/]+/[^/]+)/(?:pull|issues)/(?<n>[0-9]+)") | [.host, .path, .n] | @tsv' 2> /dev/null) || return 0
+    IFS=$'\t' read -r url_host path number <<< "$info"
+    [[ -n $number && $(printf '%s' "$url_host" | tr '[:upper:]' '[:lower:]') == "$(printf '%s' "$HOST" | tr '[:upper:]' '[:lower:]')" ]] || return 0
+  fi
+  # stderr is dropped on purpose: the caller still needs the error of gh pr view in ERR_FILE
+  answer=$(gh api --hostname "$HOST" "repos/$path/issues/$number" 2> /dev/null) || return 0
+  printf '%s' "$answer" | jq -r 'if .pull_request != null then "pr \(.html_url)" else "issue \(.number)" end' 2> /dev/null
+  return 0
+}
+
 cmd_pr() {
-  local dir=$1 pr_arg scheme json body repo_path number base pr_host
+  local dir=$1 pr_arg scheme json body repo_path number base pr_host fields code kind
   load_preflight "$dir"
   [[ -f $dir/pr-arg.txt ]] || die "pr-arg.txt" "Folder $dir has no pr-arg.txt. Write the PR number or URL first."
   pr_arg=$(sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' "$dir/pr-arg.txt" 2> /dev/null) || die "pr-arg.txt" "Cannot read $dir/pr-arg.txt."
@@ -61,8 +81,22 @@ cmd_pr() {
   fi
   # only a number or a URL: anything else (--web, a branch name, #42) would reach gh as a flag or a different lookup
   [[ $pr_arg =~ ^[0-9]+$ || $pr_arg =~ ^https?://[^[:space:]]+$ ]] || usage
-  run_gh "PR $pr_arg" pr view "$pr_arg" --repo "$REPO_URL" \
-    --json number,url,title,body,labels,files,author,state,isDraft,isCrossRepository,baseRefName,headRefName,headRefOid,additions,deletions,changedFiles,statusCheckRollup,comments,reviews
+  fields=number,url,title,body,labels,files,author,state,isDraft,isCrossRepository,baseRefName,headRefName,headRefOid,additions,deletions,changedFiles,statusCheckRollup,comments,reviews
+  code=0
+  OUT=$(gh pr view "$pr_arg" --repo "$REPO_URL" --json "$fields" 2> "$ERR_FILE") || code=$?
+  if [[ $code -ne 0 ]]; then
+    # not found: the number may be an issue, or a PR given as an /issues/ URL
+    kind=""
+    ! not_found_text || kind=$(issue_or_pr "$pr_arg")
+    case $kind in
+      "issue "*) die "PR $pr_arg" "#${kind#issue } is an issue, not a PR. Give the number or URL of a pull request, then $(rerun)." ;;
+      "pr "*)
+        pr_arg=${kind#pr }
+        run_gh "PR $pr_arg" pr view "$pr_arg" --repo "$REPO_URL" --json "$fields"
+        ;;
+      *) fail "PR $pr_arg" "$code" ;;
+    esac
+  fi
   json=$OUT
   # the repository is taken from the PR's own URL: a PR URL makes gh read another repository than --repo
   repo_path=$(printf '%s' "$json" | jq -r '.url | capture("^https://[^/]+/(?<path>.+)/pull/[0-9]+$").path' 2> /dev/null) ||

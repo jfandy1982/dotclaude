@@ -794,6 +794,43 @@ cp "$fixtures/gh/pulls.json" "$upper_stub/api-pulls.out"
 run_pr "$upper_stub" 'HTTPS://github.example.local/O/r/pull/7'
 expect_call "pr/an upper-case scheme reaches gh in lower case, the path as typed" "$upper_stub" 'pr view https://github.example.local/O/r/pull/7 --repo'
 
+# not found: the issues endpoint says what the number is
+# an issue number: stop with the message that names it (the number, then a PR URL)
+for issue_arg in 28 'https://github.example.local/o/r/pull/28'; do
+  stub=$(new_stub)
+  fail_stub "$stub" pr-view 1 "GraphQL: Could not resolve to a PullRequest with the number of 28. (repository.pullRequest)"
+  printf '%s\n' '{"number":28,"html_url":"https://github.example.local/o/r/issues/28"}' > "$stub/api-issues-28.out"
+  run_pr "$stub" "$issue_arg"
+  expect_error_text "pr/'$issue_arg' is an issue: the message says so" 1 other false "#28 is an issue, not a PR"
+done
+# a PR given as an /issues/ URL: fetched again with the pull URL of the answer
+stub=$(new_stub)
+printf '%s\n' 'no pull requests found for branch "https://github.example.local/o/r/issues/7"' > "$stub/pr-view.1.err"
+printf '%s\n' 1 > "$stub/pr-view.1.exit"
+cp "$fixtures/gh/pr-base.json" "$stub/pr-view.2.out"
+cp "$fixtures/gh/pulls.json" "$stub/api-pulls.out"
+printf '%s\n' '{"number":7,"html_url":"https://github.example.local/o/r/pull/7","pull_request":{"url":"x"}}' > "$stub/api-issues-7.out"
+run_pr "$stub" 'https://github.example.local/o/r/issues/7'
+[[ $DATA_CODE -eq 0 ]] && report "pr/a PR given as an /issues/ URL is fetched with its pull URL" ok || report "pr/a PR given as an /issues/ URL is fetched with its pull URL" fail "$(cat "$tmp/data.err")"
+expect_call "pr/the second pr view uses the pull URL of the answer" "$stub" "pr view https://github.example.local/o/r/pull/7 --repo"
+# the issues endpoint knows no such number either: the original not found stays
+stub=$(new_stub)
+fail_stub "$stub" pr-view 1 "GraphQL: Could not resolve to a PullRequest with the number of 5. (repository.pullRequest)"
+fail_stub "$stub" api-issues-5 1 "gh: Not Found (HTTP 404)"
+run_pr "$stub" 5
+expect_error "pr/not found and no such issue either: the not found error stays" 11 not_found false
+# a URL of another host is not asked about, and a PR that exists makes no issues call
+stub=$(new_stub)
+fail_stub "$stub" pr-view 1 "no pull requests found for branch x"
+run_pr "$stub" 'https://other.example.org/o/r/issues/28'
+expect_error "pr/a URL of another host keeps the not found error" 11 not_found false
+expect_no_call "pr/a URL of another host makes no issues call" "$stub" "api --hostname"
+stub=$(new_stub)
+cp "$fixtures/gh/pr-base.json" "$stub/pr-view.out"
+cp "$fixtures/gh/pulls.json" "$stub/api-pulls.out"
+run_pr "$stub" 7
+expect_no_call "pr/a PR that exists makes no issues call" "$stub" "issues/"
+
 # a number and a PR URL are the two accepted forms
 for good_pr_arg in 7 https://github.example.local/o/r/pull/7; do
   good_stub=$(new_stub)
