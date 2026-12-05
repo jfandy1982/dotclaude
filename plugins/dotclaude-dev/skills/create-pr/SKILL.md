@@ -123,13 +123,13 @@ It prints one JSON line `{status, items, notFound}`: each item is `{number, stat
 
 Then ask with `AskUserQuestion` the confirmation question, with the preview of the "Use" option listing each kept number with its item title. "Edit": the author gives the new list by plain text prompt; write it as the answer, run the command again, apply the checks above to the result, then ask again.
 
-Later steps use `<issue-context>` and `<codeql-context>` as extra signal; Step 6 summarizes the issue body for the Why section. `<codeql-context>` is commonly empty, which is not a warning.
+**The context** of Steps 3 to 6 is the branch context of Step 1 (commit messages, branch name, changed files, diff) together with `<issue-context>` and `<codeql-context>`. `<codeql-context>` is commonly empty, which is not a warning.
 
 GitHub links a fixing branch to an alert by itself once a scan of that branch clears it, and `gh` cannot set it, so there is no PR body section for alerts. The assignee and the Development-section link of an alert are GitHub UI-only: keep the `url` of every kept alert for the final message of Step 7. This does not stop the flow.
 
 ### Step 3 — Label selection
 
-Read `${CLAUDE_PLUGIN_ROOT}/references/labels.md` once now: it says how to infer the `type:` and `aspect:` label.
+Read `${CLAUDE_PLUGIN_ROOT}/references/labels.md` once now: it says how to infer the `type:` and `aspect:` label from the context. The table below maps a commit type to a label.
 
 ```bash
 bash "${CLAUDE_PLUGIN_ROOT}/scripts/pr-create.sh" labels "<pr-dir>"
@@ -141,8 +141,6 @@ The script writes the labels that may be chosen to `<pr-dir>/labels.json` and pr
 
 - `mode` is `taxonomy` → the printed labels are the ones with `type:` or `aspect:` prefix; use only those. Suppress all other labels (`priority:`, `status:`, community labels).
 - `mode` is `fallback` → no `type:`/`aspect:` labels exist; the printed labels are all repo labels. The enforcement rules below do not apply — suggest the most appropriate label from what is available, no minimum-selection required.
-
-**Inference:** infer the suggested `type:` and `aspect:` label as `labels.md` says, from the branch context of Step 1, `<issue-context>` and `<codeql-context>` from Step 2 and the label descriptions the script printed. Map a commit type to a label with the table below.
 
 #### Commit type and label
 
@@ -160,23 +158,21 @@ One table, used in both directions: Step 3 maps a commit type to a label, Step 5
 
 - Backward, a label gives the first commit type listed for it (`type: bug` → `fix`, `type: enhancement` → `feat`, `type: chore` → `chore`). A label without a row (`type: breaking-change`, `type: dependencies`, `type: deployment`, `type: deprecation`) gives no commit type.
 - A scope in a commit prefix (`fix(ui):`) counts as its type for the label. A scope is kept in the title only if the author types one in the loop; a scope that only a commit message used is dropped.
-- A mapped label that does not exist in the repository is dropped by the verification below, with a note.
-- The table is the default: the diff and the label of a linked issue can still override it, as `labels.md` describes.
 
 #### Verification
 
-Whenever a label is set or changed (initial inference, or a correction made in the Step 6 loop), check the whole selection against `<pr-dir>/labels.json` (the labels the script printed, so in taxonomy mode only `type:` and `aspect:` labels). A label name is text from GitHub, so it never goes into a command: write `<selected-labels>`, one name per line, to `<pr-dir>/labels.txt` with the Write tool (an empty file when there is none), then run:
+Whenever a label is set or changed (initial inference, or a correction made in the Step 6 loop), check the whole selection against `<pr-dir>/labels.json`. A label name is text from GitHub and never goes into a command: write `<selected-labels>`, one name per line, to `<pr-dir>/labels.txt` with the Write tool (an empty file when there is none), then run:
 
 ```bash
 bash "${CLAUDE_PLUGIN_ROOT}/scripts/pr-create.sh" check-labels "<pr-dir>"
 ```
 
-It prints `{unknown: [...]}`. For every name in `unknown`, do not ask: leave it out of `<selected-labels>`, keep the note "Label `<name>` does not exist, dropped." for the Step 6 preview and write `labels.txt` again. Never create a PR with a name that is not in `labels.json`; `pr-create.sh create` refuses it.
+It prints `{unknown: [...]}`. For every name in `unknown`, do not ask: leave it out of `<selected-labels>`, note "Label `<name>` does not exist, dropped." and write `labels.txt` again. Never create a PR with a name that is not in `labels.json`; `pr-create.sh create` refuses it.
 
 **Enforcement** (`taxonomy` mode only):
 
-- If no `type:` label was selected, keep the note "No `type:` label selected." for the Step 6 preview. This does not block — labels can be adjusted on the PR afterward.
-- `type: deployment` cannot be combined with any other `type:` label. If both are selected, keep the selection and the note "Conflict: `type: deployment` cannot be combined with `<other label>`." for the Step 6 preview. This blocks Step 7 until the author has resolved it in the loop.
+- If no `type:` label was selected, note "No `type:` label selected." This does not block: labels can be adjusted on the PR afterward.
+- `type: deployment` cannot be combined with any other `type:` label. If both are selected, keep the selection and note "Conflict: `type: deployment` cannot be combined with `<other label>`." This blocks Step 7 until the author has resolved it in the loop.
 
 Steps 3 to 5 ask nothing: every note is shown in the Step 6 preview and corrected there.
 
@@ -186,7 +182,7 @@ Store the final label set as `<selected-labels>`.
 
 Read `${CLAUDE_PLUGIN_ROOT}/references/file-risk.md` and `${CLAUDE_PLUGIN_ROOT}/references/pr-body.md` once now. The first says how to classify, group and rank the files, the second defines the format of every section of the body. Step 6 reuses the second; do not read either again.
 
-Classify each file of `<file-table>` as `file-risk.md` says, with `<issue-context>` and `<codeql-context>` from Step 2 and the label descriptions fetched in Step 3. Then group the files that belong together and rank the entries within each subsection.
+Classify each file of `<file-table>` as `file-risk.md` says, with the context and the label descriptions fetched in Step 3. Then group the files that belong together and rank the entries within each subsection.
 
 #### Format
 
@@ -196,7 +192,7 @@ Store the derived sections as `<file-risk>`.
 
 ### Step 5 — PR title
 
-Derive the title from the branch context gathered in Step 1 (commit messages, branch name, changed files, diff), `<issue-context>` and `<codeql-context>` from Step 2.
+Derive the title from the context.
 
 Determine the dominant conventional commit type and summary by weighing all signals together: the commit messages, the commit prefix counts, what the changed files and the diff actually show, and any type, slug or qualifier in the branch name.
 
@@ -210,14 +206,9 @@ Store the derived title as `<title>`.
 
 ### Step 6 — PR description (body)
 
-Derive a combined "What" and "Why" from the branch context gathered in Step 1 (commit messages, branch name, changed files, diff), `<issue-context>` and `<codeql-context>` from Step 2:
+Derive "What" and "Why" from the context and write them as `pr-body.md` describes (it also says where the Why comes from).
 
-- **What** — derived from the diff content and the commit messages together, not just the commit messages alone.
-- **Why** — if issue(s) were linked in Step 2, derive Why primarily from the fetched issue body/bodies in `<issue-context>`. If CodeQL alert(s) were linked in Step 2 and no issue provides a motivation, derive Why from the alert's `ruleDescription`/`message` instead. Otherwise, derive from commit messages (e.g. references to a bug, a goal stated in a commit body).
-
-Write both as `pr-body.md` describes.
-
-Also decide `<merge-danger>` from the same context and `<file-risk>` from Step 4. The default is **two-way**: reverting the PR undoes the change. Only call it **one-way** when the change is destructive or cannot be undone by reverting the PR — data loss, a schema change old code can't read, a removed or changed public API or contract, or external side effects once deployed. If Step 4 put a migration, deletion, or public-contract file in Critical, check the one-way criteria above against that file before settling on two-way. Two-way → `<merge-danger>` stays empty. One-way → `<merge-danger>` is the justification, written as `pr-body.md` describes.
+Also decide `<merge-danger>` from the context and `<file-risk>` from Step 4, as the Merge danger section of `pr-body.md` describes: two-way → `<merge-danger>` stays empty; one-way → it is the justification.
 
 Assemble `<body>` from the sections in `pr-body.md`, in the order given there: What and Why from above, `<file-risk>` from Step 4, then Merge danger from `<merge-danger>`, Closes from `<closes>` and PR checklist from `<pr-checklist>`, each of the last three omitted when its value is empty. Follow the skeleton there exactly.
 
@@ -227,7 +218,7 @@ Default `<draft-state>` to "Ready for review". It has exactly two values, "Draft
 
 Read `${CLAUDE_PLUGIN_ROOT}/references/preview-loop.md` once now: it defines the three follow-up dialogs and how to apply a correction.
 
-Render `<title>`, `<selected-labels>`, the full `<body>` (What/Why + File risk + Merge danger + Closes + PR checklist), and `<draft-state>` together as one combined preview. If `<title>` is empty (show it as "(missing, needs your input)") or fails conventional commit format, or if no `type:` label was inferred, call this out explicitly in the preview rather than silently presenting it as final. Show the notes kept in Step 3 as well (a dropped label, a missing `type:` label, a `type: deployment` conflict, a linked issue's label that the diff contradicts). After every correction in the loop, check the notes again and show only those that still apply. If `<merge-danger>` is empty, add the one-line note "Merge danger: two-way (section omitted)" to the preview so the author can tell it was considered — preview only, never part of `<body>`. If `<checklist-state>` is `unusable`, show the note kept in Step 1 as well — informational only, it doesn't block "Looks good, create it."
+Render `<title>`, `<selected-labels>`, the full `<body>` (What/Why + File risk + Merge danger + Closes + PR checklist), and `<draft-state>` together as one combined preview. If `<title>` is empty (show it as "(missing, needs your input)") or fails conventional commit format, or if no `type:` label was inferred, call this out explicitly in the preview rather than silently presenting it as final. Show every note kept so far (Steps 1 and 3). After every correction in the loop, check the notes again and show only those that still apply. A note never blocks, except the `type: deployment` conflict. If `<merge-danger>` is empty, add the one-line note "Merge danger: two-way (section omitted)" to the preview so the author can tell it was considered — preview only, never part of `<body>`.
 
 Ask with `AskUserQuestion` (single-select):
 
@@ -239,9 +230,7 @@ Ask with `AskUserQuestion` (single-select):
   - "Change title or labels" — the title and labels dialog of `preview-loop.md`
   - "Change links or draft state" — the links dialog of `preview-loop.md`
 
-After a change option, apply the correction as `preview-loop.md` says, re-render the combined preview and ask the question above again.
-
-Loop has no fixed iteration cap — repeat until the author chooses "Looks good, create it."
+After a change option the loop runs as `preview-loop.md` says; it ends only with "Looks good, create it."
 
 ### Step 7 — Create PR
 

@@ -4,7 +4,7 @@ How `create-pr` classifies, groups and ranks the changed files for the `## File 
 
 ## Classify
 
-Classify each file of `<file-table>`. Use `<issue-context>` and `<codeql-context>` (Step 2) and the label descriptions fetched in Step 3 as additional signal.
+Classify each file of `<file-table>`. Use the context (defined at the end of Step 2) and the label descriptions fetched in Step 3 as additional signal.
 
 | Risk | File characteristics |
 | --- | --- |
