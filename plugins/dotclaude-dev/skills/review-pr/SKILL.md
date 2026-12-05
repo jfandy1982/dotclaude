@@ -32,7 +32,7 @@ Anything else (a token that is not `--pr` or part of its value, an option withou
 
 > "Usage: `/review-pr [--pr <PR number or URL>]`."
 
-Store the value of `--pr` exactly as given as `<pr-arg>`. Do not parse it: the script of Precondition 3 accepts a PR number or a PR URL (`http://` or `https://`) and refuses anything else, such as a branch name, `#42` or a flag, before `gh` is called. If `--pr` was not given, ask by plain-text prompt: "PR number or URL to review?" and store the answer as `<pr-arg>`. The PR is never inferred from the current branch.
+Store the value of `--pr` exactly as given as `<pr-arg>`; do not parse it. If `--pr` was not given, ask by plain-text prompt: "PR number or URL to review?" and store the answer as `<pr-arg>`. The PR is never inferred from the current branch.
 
 **Precondition 2 — Preflight**
 
@@ -50,10 +50,10 @@ The folder holds `preflight.json`, `pr.json`, `body.txt` and what later steps ad
 
 **Precondition 3 — Fetch the PR and check the gates**
 
-Fetch the PR in one call. The script writes `pr.json` (every fetched field plus `baseRefOid`, `sameRepo` and `isDeployment`) and `body.txt`, and prints everything but the bulky fields (body, files, comments, reviews, CI status):
+Write `<pr-arg>` exactly as given to `<pr-dir>/pr-arg.txt` with the Write tool (it never goes into a command: it can hold quotes and backticks). The script accepts a PR number or a PR URL (`http://` or `https://`) and refuses anything else, such as a branch name, `#42` or a flag, before `gh` is called. Fetch the PR in one call. The script writes `pr.json` (every fetched field plus `baseRefOid`, `sameRepo` and `isDeployment`) and `body.txt`, and prints everything but the bulky fields (body, files, comments, reviews, CI status):
 
 ```bash
-bash "${CLAUDE_PLUGIN_ROOT}/scripts/pr-data.sh" pr "<pr-arg>" "<pr-dir>"
+bash "${CLAUDE_PLUGIN_ROOT}/scripts/pr-data.sh" pr "<pr-dir>"
 ```
 
 Exit code 2 (`<pr-arg>` is neither a PR number nor a PR URL) → stop:

@@ -118,10 +118,10 @@ expect_text() {
   return 0
 }
 
-# expect_empty <name> <dir>: a failed run leaves no file behind (the seeded preflight.json is not the run's)
+# expect_empty <name> <dir>: a failed run leaves no file behind (the seeded preflight.json and the pr-arg.txt written for the run are not the run's)
 expect_empty() {
   local name=$1 dir=$2 listing
-  listing=$(ls -A "$dir" | grep -v '^preflight\.json$' || true)
+  listing=$(ls -A "$dir" | grep -vE '^(preflight\.json|pr-arg\.txt)$' || true)
   if [[ -z $listing ]]; then
     report "$name" ok
   else
@@ -196,13 +196,20 @@ new_work() {
 # run_data <stub-dir> <arguments...>: runs pr-data.sh with the fake gh; the word PR_DIR in the arguments becomes a fresh folder
 # with a seeded preflight.json (not when NO_PREFLIGHT is set), and a pr.json copied from SEED_PR_JSON when that is set
 run_data() {
-  local stub=$1 arg
+  local stub=$1 arg pr_text="" has_pr_text=false
   local -a args=()
   shift
+  # `pr <number-or-url> PR_DIR` as the tests write it: the PR argument goes to pr-arg.txt, the script gets only the folder
+  if [[ ${1:-} == pr && $# -eq 3 ]]; then
+    has_pr_text=true
+    pr_text=$2
+    set -- pr "$3"
+  fi
   PR_DIR=$(mktemp -d "$tmp/work-XXXXXX")
   [[ -n ${NO_PREFLIGHT:-} ]] || seed_preflight "$PR_DIR"
   [[ -z $SEED_PR_JSON ]] || cp "$SEED_PR_JSON" "$PR_DIR/pr.json"
   [[ -z ${ANSWER_FILE:-} ]] || printf '%s' "$ANSWER_TEXT" > "$PR_DIR/$ANSWER_FILE"
+  [[ $has_pr_text == false ]] || printf '%s' "$pr_text" > "$PR_DIR/pr-arg.txt"
   for arg in "$@"; do
     args+=("${arg//PR_DIR/$PR_DIR}")
   done
@@ -294,7 +301,7 @@ expect_error_text() {
 expect_error_empty() {
   local name=$1 want=$2 error=$3 retryable=$4 dir=$5 lines left
   lines=$(wc -l < "$tmp/data.err" | tr -d ' ')
-  left=$(ls -A "$dir" | grep -v '^preflight\.json$' || true)
+  left=$(ls -A "$dir" | grep -vE '^(preflight\.json|pr-arg\.txt)$' || true)
   if [[ $DATA_CODE -eq $want && ! -s "$tmp/data.out" && $lines -eq 1 && -z $left ]] &&
     jq -e --arg e "$error" --argjson x "$want" --argjson r "$retryable" \
       '.error == $e and .exit == $x and .retryable == $r and (.message | length > 0)' "$tmp/data.err" > /dev/null; then
@@ -742,7 +749,7 @@ expect_error "feedback/page fetch fails" 11 not_found false
 expect_absent "feedback/page fetch fails leaves no feedback.json" "$PR_DIR/feedback.json"
 
 stub=$(new_stub)
-run_data "$stub" pr 7
+run_data "$stub" pr
 expect_error "usage/too few arguments" 2 usage false
 for bad_pr_arg in --web '#42' abc '' 'feature/x' '-1'; do
   bad_stub=$(new_stub)
@@ -751,6 +758,26 @@ for bad_pr_arg in --web '#42' abc '' 'feature/x' '-1'; do
   [[ ! -f $bad_stub/calls.log ]] && report "usage/pr argument '$bad_pr_arg' never reaches gh" ok ||
     report "usage/pr argument '$bad_pr_arg' never reaches gh" fail "$(cat "$bad_stub/calls.log")"
 done
+# the argument never goes through a shell: a URL with command syntax is data, and one with a space or a second line is refused
+inj_stub=$(new_stub)
+cp "$fixtures/gh/pr-base.json" "$inj_stub/pr-view.out"
+cp "$fixtures/gh/pulls.json" "$inj_stub/api-pulls.out"
+run_data "$inj_stub" pr 'https://github.example.local/o/r/pull/7?x=$(touch${IFS}'"$tmp"'/pr-pwned)`touch${IFS}'"$tmp"'/pr-pwned2`' PR_DIR
+expect_call "pr/command syntax in the PR URL reaches gh as one argument" "$inj_stub" 'pr view https://github.example.local/o/r/pull/7?x=$(touch${IFS}'
+expect_absent "pr/command syntax in the PR URL ran nothing" "$tmp/pr-pwned"
+expect_absent "pr/backticks in the PR URL ran nothing" "$tmp/pr-pwned2"
+for bad_pr_text in 'https://github.example.local/o/r/pull/7 --web' $'7\n8' $'https://github.example.local/o/r/pull/7\n--web'; do
+  bad_stub=$(new_stub)
+  run_data "$bad_stub" pr "$bad_pr_text" PR_DIR
+  expect_error "usage/pr argument with a space or a second line is refused" 2 usage false
+done
+run_data "$inj_stub" pr '  7  ' PR_DIR
+[[ $DATA_CODE -eq 0 ]] && report "pr/spaces around the number are ignored" ok || report "pr/spaces around the number are ignored" fail "$(cat "$tmp/data.err")"
+NO_ARG_STUB=$(new_stub)
+no_arg_dir=$(new_work)
+run_stub "$NO_ARG_STUB" "$script" pr "$no_arg_dir"
+expect_error "pr/no pr-arg.txt" 1 other false
+
 # a number and a PR URL are the two accepted forms
 for good_pr_arg in 7 https://github.example.local/o/r/pull/7; do
   good_stub=$(new_stub)
@@ -2476,7 +2503,7 @@ else
 fi
 expect_calls "skills/create-pr names the references of its judgment steps" "$create_skill" 'references/labels.md' 'references/file-risk.md' 'references/preview-loop.md'
 
-expect_calls "skills/review-pr hands the linked issues over through a file" "$review_skill" 'issue-answer.txt' 'scripts/pr-data.sh" links issue'
+expect_calls "skills/review-pr hands the PR argument and the linked issues over through files" "$review_skill" 'pr-arg.txt' 'issue-answer.txt' 'scripts/pr-data.sh" links issue'
 
 # the documentation agrees with the skills and the manifests
 doctor_skill="$root/plugins/dotclaude-dev/skills/doctor/SKILL.md"

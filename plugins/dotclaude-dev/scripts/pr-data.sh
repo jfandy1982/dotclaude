@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # GitHub reads of review-pr behind one error contract.
 # Host, repository URL and repository path come from <pr-dir>/preflight.json (written by preflight.sh).
-#   pr-data.sh pr <pr-arg> <pr-dir>
-#       <pr-arg> is a PR number or a URL (http:// or https://), anything else is a usage error;
+#   pr-data.sh pr <pr-dir>
+#       the PR number or URL as the user typed it is in <pr-dir>/pr-arg.txt (written by the skill, never put into a command: it can
+#       hold quotes and backticks); a number or a URL (http:// or https://, no spaces), anything else is a usage error;
 #       one gh pr view with all PR fields (including CI rollup, comments, reviews) plus the base commit;
 #       writes <pr-dir>/pr.json and <pr-dir>/body.txt, prints pr.json without the bulky fields
 #   pr-data.sh issue <issue-number> <pr-dir>
@@ -46,10 +47,12 @@ require_pr_json() {
 }
 
 cmd_pr() {
-  local pr_arg=$1 dir=$2 json body repo_path number base pr_host
-  # only a number or a URL: anything else (--web, a branch name, #42) would reach gh as a flag or a different lookup
-  [[ $pr_arg =~ ^[0-9]+$ || $pr_arg =~ ^https?:// ]] || usage
+  local dir=$1 pr_arg json body repo_path number base pr_host
   load_preflight "$dir"
+  [[ -f $dir/pr-arg.txt ]] || die "pr-arg.txt" "Folder $dir has no pr-arg.txt. Write the PR number or URL first."
+  pr_arg=$(sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' "$dir/pr-arg.txt")
+  # only a number or a URL: anything else (--web, a branch name, #42) would reach gh as a flag or a different lookup
+  [[ $pr_arg =~ ^[0-9]+$ || $pr_arg =~ ^https?://[^[:space:]]*$ ]] || usage
   run_gh "PR $pr_arg" pr view "$pr_arg" --repo "$REPO_URL" \
     --json number,url,title,body,labels,files,author,state,isDraft,isCrossRepository,baseRefName,headRefName,headRefOid,additions,deletions,changedFiles,statusCheckRollup,comments,reviews
   json=$OUT
@@ -229,7 +232,7 @@ main() {
   local cmd=${1:-}
   [[ $# -gt 0 ]] && shift
   case $cmd in
-    pr) [[ $# -eq 2 ]] || usage; cmd_pr "$@" ;;
+    pr) [[ $# -eq 1 ]] || usage; cmd_pr "$@" ;;
     issue) [[ $# -eq 2 ]] || usage; cmd_issue "$@" ;;
     alert) [[ $# -eq 2 ]] || usage; cmd_alert "$@" ;;
     links) [[ $# -eq 2 ]] || usage; cmd_links "$@" ;;
