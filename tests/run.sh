@@ -73,6 +73,13 @@ export -f gh
 source "$root/tests/stub/git.sh"
 export -f git
 
+# A test that calls a helper which is not defined (yet) would only print "command not found" and never count. Make that a failure
+# (the name goes to a file, because the call may run in a subshell, whose counters are lost)
+command_not_found_handle() {
+  echo "$1" >> "$tmp/not-found"
+  return 127
+}
+
 # report <name> <ok|fail> [detail]
 report() {
   local name=$1 status=$2 detail=${3:-}
@@ -236,7 +243,7 @@ expect_call() {
 # expect_no_call <name> <stub-dir> <text>: no call contains this text
 expect_no_call() {
   local name=$1 stub=$2 text=$3
-  if grep -qF -- "$text" "$stub/calls.log"; then
+  if [[ -f $stub/calls.log ]] && grep -qF -- "$text" "$stub/calls.log"; then
     report "$name" fail "unexpected: $text"$'\n'"log:  $(cat "$stub/calls.log")"
   else
     report "$name" ok
@@ -2553,6 +2560,8 @@ if [[ -z $index_missing ]]; then
 else
   report "index: every section of this file is listed at the top" fail "not in the index:$index_missing"
 fi
+
+[[ ! -s $tmp/not-found ]] || report "helpers: every command a test calls exists" fail "command not found: $(sort -u "$tmp/not-found" | tr '\n' ' ')"
 
 echo "$passed passed, $failed failed"
 [[ "$failed" -eq 0 ]]
