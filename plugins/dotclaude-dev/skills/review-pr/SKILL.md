@@ -3,7 +3,7 @@ name: review-pr
 description: Use when preparing the review of an open pull request created via create-pr. Currently only prepares an isolated worktree, collects the PR context and lists the changed files; the review itself is not implemented yet. Does not handle drafts, fork PRs or deployment PRs.
 disable-model-invocation: true
 compatibility: Requires git, gh CLI, jq and internet access to GitHub
-argument-hint: '[pr-number-or-url] [review-scope]'
+argument-hint: '[--pr number-or-url] [--scope names]'
 ---
 
 # review-pr
@@ -26,11 +26,15 @@ Run in order and stop on the first failure. Run the preconditions without announ
 
 **Precondition 1 — Parse arguments**
 
-Take the PR reference (first argument) and the optional review scope (second argument) from the invocation. If the PR reference is missing, ask: "PR number or URL to review?"
+Both options are optional and may come in any order: `--pr <PR number or URL>` and `--scope <review scopes>`. The value of an option is everything after it up to the next `--` token or the end of the invocation, joined as typed. An option given twice is merged: join its values with a comma.
 
-Store the first argument exactly as given as `<pr-arg>`. Do not parse it: the script of Precondition 3 accepts a PR number or a PR URL (`http://` or `https://`) and refuses anything else, such as a branch name, `#42` or a flag, before `gh` is called.
+Anything else (a token that is neither `--pr`, `--scope` nor part of a value, an option without a value, or a bare `42`) → stop:
 
-Store the second argument, if any, as `<scope-arg>`. It is interpreted later, not here.
+> "Usage: `/review-pr [--pr <PR number or URL>] [--scope <review scopes>]`."
+
+Store the value of `--pr` exactly as given as `<pr-arg>`. Do not parse it: the script of Precondition 3 accepts a PR number or a PR URL (`http://` or `https://`) and refuses anything else, such as a branch name, `#42` or a flag, before `gh` is called. If `--pr` was not given, ask by plain-text prompt: "PR number or URL to review?" and store the answer as `<pr-arg>`. The PR is never inferred from the current branch.
+
+Store the value of `--scope`, if any, as `<scope-arg>`. It is interpreted later, not here.
 
 **Precondition 2 — Preflight**
 
@@ -58,7 +62,7 @@ bash "${CLAUDE_PLUGIN_ROOT}/scripts/pr-data.sh" pr "<pr-arg>" "<pr-dir>"
 
 Non-zero exit → stop, as described in Precondition 2, except exit code 2: `<pr-arg>` is neither a PR number nor a PR URL → stop:
 
-> "`<pr-arg>` is neither a PR number nor a PR URL. Usage: `/review-pr <PR number or URL> [review-scope]`."
+> "Usage: `/review-pr [--pr <PR number or URL>] [--scope <review scopes>]`."
 
 Store the printed JSON as `<pr>`. Reuse `<pr>` and `<pr-dir>` in later steps, do not re-fetch. `<pr.files>` is not in `<pr>`; read it from `<pr-dir>/pr.json` when needed. The body is in `<pr-dir>/body.txt`.
 

@@ -41,8 +41,8 @@
 #       the skills call their scripts, shared rules are equal in both, READMEs and manifests agree
 #   skills: manual-only, so the model never starts them from a loose description match
 #       disable-model-invocation in all three skills
-#   skills/create-pr: --issue and --alert arguments
-#       create-pr argument-hint, the answers of Steps 2 and 3 handed over through files
+#   skills: keyword arguments of the PR skills
+#       argument-hint and usage line of both PR skills, the answers of create-pr Steps 2 and 3 handed over through files
 #   the index at the top of this file
 #       every section of this file is listed here
 set -u
@@ -2301,7 +2301,7 @@ for skill in create-pr review-pr doctor; do
   fi
 done
 
-# ---- skills/create-pr: --issue and --alert arguments ----
+# ---- skills: keyword arguments of the PR skills ----
 
 create_header=$(awk '/^---$/ { n++; next } n == 1' "$create_skill")
 if printf '%s\n' "$create_header" | grep -qE "^argument-hint: '.*--issue.*--alert.*'$"; then
@@ -2309,6 +2309,14 @@ if printf '%s\n' "$create_header" | grep -qE "^argument-hint: '.*--issue.*--aler
 else
   report "skills/create-pr has a quoted argument-hint for --issue and --alert" fail "argument-hint missing, not quoted or without both options"
 fi
+
+review_header=$(awk '/^---$/ { n++; next } n == 1' "$review_skill")
+if printf '%s\n' "$review_header" | grep -qE "^argument-hint: '.*--pr.*--scope.*'$"; then
+  report "skills/review-pr has a quoted argument-hint for --pr and --scope" ok
+else
+  report "skills/review-pr has a quoted argument-hint for --pr and --scope" fail "argument-hint missing, not quoted or without both options"
+fi
+expect_calls "skills/review-pr states its usage line" "$review_skill" 'Usage: `/review-pr [--pr <PR number or URL>] [--scope <review scopes>]`.'
 
 # The number cleaning is done by `pr-data.sh links` (tested above): Steps 2 and 3 hand the answer over through a file, never through a command
 expect_calls "skills/create-pr hands the answers over through files" "$create_skill" 'issue-answer.txt' 'alert-answer.txt'
