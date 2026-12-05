@@ -118,7 +118,7 @@ links_output() {
 }
 
 cmd_links() {
-  local kind=$1 dir=$2 file answer re numbers number code line item stderr_file items="" missing=""
+  local kind=$1 dir=$2 file answer re numbers number code item stderr_file items="" missing=""
   [[ $kind == issue || $kind == alert ]] || usage
   file="$dir/$kind-answer.txt"
   [[ -f $file ]] || die "$kind-answer.txt" "Folder $dir has no $kind-answer.txt. Write the answer of the author first."
@@ -139,7 +139,8 @@ cmd_links() {
   # shortcut: one call after the other (the skill may have run them in parallel), a typical answer has one to three numbers
   for number in $numbers; do
     code=0
-    line=$("cmd_$kind" "$number" "$dir" 2> "$stderr_file") || code=$?
+    # a subshell: the cmd_ functions end with exit on failure, and not found (11) is handled below
+    ("cmd_$kind" "$number" "$dir") > /dev/null 2> "$stderr_file" || code=$?
     if [[ $code -eq 0 ]]; then
       if [[ $kind == issue ]]; then
         item=$(jq -c '{number, state, title, open: (.state == "OPEN")}' "$dir/issue-$number.json" 2> /dev/null)

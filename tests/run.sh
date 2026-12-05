@@ -779,6 +779,11 @@ run_plain "$host_script" --url "https:///x"
 expect_error "remote-host/no host in the URL" 1 other false
 run_plain "$host_script" --url "../other.git"
 expect_error "remote-host/a relative path is no host" 1 other false
+for odd_host in 'x$(touch '"$tmp"'/host-pwned).example.com' 'x`id`.example.com' 'x;id.example.com' 'a b.example.com'; do
+  run_plain "$host_script" --url "https://$odd_host/o/r"
+  expect_error "remote-host/a host with shell characters is refused: $odd_host" 1 other false
+done
+expect_absent "remote-host/nothing ran for the host" "$tmp/host-pwned"
 run_plain "$host_script"
 expect_error "remote-host/no arguments" 2 usage false
 
