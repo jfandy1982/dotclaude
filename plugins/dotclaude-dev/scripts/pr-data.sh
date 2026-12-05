@@ -19,7 +19,9 @@
 #       number one after the other, and prints {status, items, notFound}:
 #       status "none" (N/A), "invalid" (anything else than numbers, or only zeros) or "ok";
 #       items [{number, state, title, open}] (title: the issue title, for an alert its rule id; open: issue OPEN, alert open);
-#       notFound [number]: numbers GitHub does not have (not_found of that call). Any other failure ends the script as usual.
+#       notFound [number]: numbers GitHub does not have (not_found of that call);
+#       notIssue [number]: issue numbers that are PRs (gh issue view answers for a PR too; its URL has /pull/), not in items.
+#       Any other failure ends the script as usual.
 #   pr-data.sh gate <pr-dir>
 #       reads <pr-dir>/pr.json (after pr) and the repository URL and login of <pr-dir>/preflight.json and prints one line
 #       {verdict, message, warning}, exit 0 in every case: a verdict is not a failure, so contract.sh gets no new error class.
@@ -92,7 +94,7 @@ cmd_issue() {
   local number=$1 dir=$2 line
   [[ $number =~ ^[0-9]+$ ]] || usage
   load_preflight "$dir"
-  run_gh "issue #$number" issue view "$number" --repo "$REPO_URL" --json number,title,state,body,labels
+  run_gh "issue #$number" issue view "$number" --repo "$REPO_URL" --json number,title,state,body,labels,url
   line=$(printf '%s' "$OUT" | jq -r '"#\(.number) \(.title) (\(.state))"' 2> /dev/null) ||
     die "issue #$number" "Cannot read the issue returned by gh."
   write_file "$dir" "issue-$number.json" "$OUT"
@@ -119,15 +121,16 @@ cmd_alert() {
 
 # links_output <status> <items-lines> <not-found-lines>: the one JSON line of links; the lines are one JSON value each
 links_output() {
-  local status=$1 items=$2 missing=$3
+  local status=$1 items=$2 missing=$3 pulls=${4:-}
   jq -nc --arg status "$status" --argjson items "$(printf '%s' "$items" | jq -sc . 2> /dev/null)" \
-    --argjson notFound "$(printf '%s' "$missing" | jq -sc . 2> /dev/null)" '{status: $status, items: $items, notFound: $notFound}' 2> /dev/null ||
+    --argjson notFound "$(printf '%s' "$missing" | jq -sc . 2> /dev/null)" --argjson notIssue "$(printf '%s' "$pulls" | jq -sc . 2> /dev/null)" \
+    '{status: $status, items: $items, notFound: $notFound, notIssue: $notIssue}' 2> /dev/null ||
     die "links" "Cannot build the answer."
   return 0
 }
 
 cmd_links() {
-  local kind=$1 dir=$2 file answer re numbers number code item stderr_file items="" missing=""
+  local kind=$1 dir=$2 file answer re numbers number code item stderr_file items="" missing="" pulls=""
   [[ $kind == issue || $kind == alert ]] || usage
   file="$dir/$kind-answer.txt"
   [[ -f $file ]] || die "$kind-answer.txt" "Folder $dir has no $kind-answer.txt. Write the answer of the author first."
@@ -151,6 +154,11 @@ cmd_links() {
     # a subshell: the cmd_ functions end with exit on failure, and not found (11) is handled below
     ("cmd_$kind" "$number" "$dir") > /dev/null 2> "$stderr_file" || code=$?
     if [[ $code -eq 0 ]]; then
+      # gh issue view also answers for a PR number: its URL says which one it is
+      if [[ $kind == issue ]] && [[ $(jq -r '(.url // "") | test("/pull/[0-9]+$")' "$dir/issue-$number.json" 2> /dev/null) == true ]]; then
+        pulls="$pulls$number"$'\n'
+        continue
+      fi
       if [[ $kind == issue ]]; then
         item=$(jq -c '{number, state, title, open: (.state == "OPEN")}' "$dir/issue-$number.json" 2> /dev/null)
       else
@@ -165,7 +173,7 @@ cmd_links() {
       exit "$code"
     fi
   done
-  links_output ok "$items" "$missing"
+  links_output ok "$items" "$missing" "$pulls"
   return 0
 }
 

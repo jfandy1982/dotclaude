@@ -99,6 +99,7 @@ Run the procedure below twice, first for issues, then for CodeQL alerts. What di
 | Command | `bash "${CLAUDE_PLUGIN_ROOT}/scripts/pr-data.sh" links issue "<pr-dir>"` | `bash "${CLAUDE_PLUGIN_ROOT}/scripts/pr-data.sh" links alert "<pr-dir>"` |
 | Item title | the issue title | the rule id |
 | Not found | "Issue #N was not found. Correct the number or drop it?" | "Alert #N was not found. Correct the number or drop it?" (the alert may not exist, code scanning may be off, or you may lack access) |
+| Not an issue | "Issue #N is a PR, not an issue. Correct the number or drop it?" (`notIssue`) | none: alert numbers have their own list |
 | Not open | `open` false: "Issue #N is already closed — still include?" | `open` false: "Alert #N is already <state> — still include?" (`fixed` or `dismissed`) |
 | Confirmation | "Confirm linked issues:", options "Use these issues" (Recommended) and "Edit" | "Confirm linked CodeQL alerts:", options "Use these alerts" (Recommended) and "Edit" |
 | Result | `<closes>` (one `Closes #N` line per kept issue) and `<issue-context>`: title, full body and labels of every kept issue, read from `<pr-dir>/issue-<N>.json` once | `<codeql-context>`: `state`, `url`, `ruleId`, `ruleDescription`, `severity`, `message` and `path` of every kept alert, read from `<pr-dir>/alert-<N>.json` once; nothing becomes `<closes>` |
@@ -107,11 +108,11 @@ If the argument is set, it is the author's answer: do not ask. Otherwise ask the
 
 Write the answer exactly as given to the answer file with the Write tool (it never goes into a command: it can hold quotes and backticks). Then run the command of the table.
 
-It prints one JSON line `{status, items, notFound}`: each item is `{number, state, title, open}`, `notFound` lists the numbers GitHub does not have.
+It prints one JSON line `{status, items, notFound, notIssue}`: each item is `{number, state, title, open}`, `notFound` lists the numbers GitHub does not have, `notIssue` the issue numbers that are PRs.
 
 - `status` is `invalid` → ask again by plain text prompt (also when the answer came from the argument), write the new answer to the same file and run the command again.
 - `status` is `none`, or every number was dropped below (an empty list counts like `none`) → there is nothing to confirm: the results stay empty.
-- Each number in `notFound` → ask with `AskUserQuestion` with the not-found question and the options "Correct the number" (ask for the new number by plain text prompt, write it as the answer, run the command again and take its items) / "Drop it" (remove it from the list). Not a hard block.
+- Each number in `notFound` or `notIssue` → ask with `AskUserQuestion` with the not-found or the not-an-issue question and the options "Correct the number" (ask for the new number by plain text prompt, write it as the answer, run the command again and take its items) / "Drop it" (remove it from the list). Not a hard block.
 - Each item with `open` false → ask with `AskUserQuestion` with the not-open question and the options "Include anyway" / "Drop it". Not a hard block.
 - Every other item is kept.
 

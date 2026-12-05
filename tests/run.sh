@@ -474,12 +474,12 @@ printf '%s\n' '{"number":12,"title":"Sample","state":"OPEN","body":"b","labels":
 for answer in 'N/A' '  n/a  '; do
   stub=$(new_stub)
   run_links "$stub" issue "$answer"
-  expect_links "links/issue: '$answer' means none, no fetch" '. == {status: "none", items: [], notFound: []}' no-fetch
+  expect_links "links/issue: '$answer' means none, no fetch" '. == {status: "none", items: [], notFound: [], notIssue: []}' no-fetch
 done
 for answer in '' '38,x' '38,,42' '38 42' '00, 0' '#38' '-1' $'38\n42'; do
   stub=$(new_stub)
   run_links "$stub" issue "$answer"
-  expect_links "links/issue: '${answer//$'\n'/\\n}' is invalid, no fetch" '. == {status: "invalid", items: [], notFound: []}' no-fetch
+  expect_links "links/issue: '${answer//$'\n'/\\n}' is invalid, no fetch" '. == {status: "invalid", items: [], notFound: [], notIssue: []}' no-fetch
 done
 
 # an answer that holds shell syntax is data: invalid, and nothing in it runs
@@ -512,7 +512,7 @@ expect_links "links/issue: a closed issue is not open" '.items[0].open == false 
 stub=$(new_stub)
 fail_stub "$stub" issue-view 1 "GraphQL: Could not resolve to an issue or pull request with the number of 9."
 run_links "$stub" issue '9, 10'
-expect_links "links/issue: numbers GitHub does not have are collected" '. == {status: "ok", items: [], notFound: [9, 10]}'
+expect_links "links/issue: numbers GitHub does not have are collected" '. == {status: "ok", items: [], notFound: [9, 10], notIssue: []}'
 
 # any other failure ends the run with the contract line and its exit code, nothing on stdout (the classes themselves are tested in the contract section)
 stub=$(new_stub)
@@ -526,6 +526,21 @@ cp "$tmp/links-issue-open.json" "$stub/issue-view-12.out"
 fail_stub "$stub" issue-view-9 1 "GraphQL: Could not resolve to an issue or pull request with the number of 9."
 run_links "$stub" issue '12, 9'
 expect_links "links/issue: found and not found numbers in one answer" '.status == "ok" and (.items | map(.number)) == [12] and .notFound == [9]'
+# gh issue view answers for a PR number too: its URL has /pull/, so the number is reported as notIssue and is no item
+stub=$(new_stub)
+cp "$tmp/links-issue-open.json" "$stub/issue-view-12.out"
+jq '.number = 29 | .url = "https://github.example.local/o/r/pull/29"' "$tmp/links-issue-open.json" > "$stub/issue-view-29.out"
+run_links "$stub" issue '12, 29'
+expect_links "links/issue: a PR number is notIssue, not an item" '.status == "ok" and (.items | map(.number)) == [12] and .notIssue == [29] and .notFound == []'
+stub=$(new_stub)
+jq '.url = "https://github.example.local/o/r/issues/12"' "$tmp/links-issue-open.json" > "$stub/issue-view.out"
+run_links "$stub" issue '12'
+expect_links "links/issue: a real issue URL is an item" '(.items | map(.number)) == [12] and .notIssue == []'
+stub=$(new_stub)
+cp "$fixtures/gh/alert-open.json" "$stub/api-alerts.out"
+run_links "$stub" alert '3'
+expect_links "links/alert: notIssue is always empty" '.notIssue == []'
+
 # a hard failure after a found number ends the run: nothing on stdout, the class of the failure
 stub=$(new_stub)
 cp "$tmp/links-issue-open.json" "$stub/issue-view-12.out"
@@ -545,7 +560,7 @@ expect_links "links/alert: a fixed alert is not open" '.items[0].open == false a
 stub=$(new_stub)
 fail_stub "$stub" api-alerts 1 "gh: Not Found (HTTP 404)"
 run_links "$stub" alert '3'
-expect_links "links/alert: an alert GitHub does not have is collected" '. == {status: "ok", items: [], notFound: [3]}'
+expect_links "links/alert: an alert GitHub does not have is collected" '. == {status: "ok", items: [], notFound: [3], notIssue: []}'
 
 # usage: another kind, no answer file, wrong argument count
 stub=$(new_stub)
