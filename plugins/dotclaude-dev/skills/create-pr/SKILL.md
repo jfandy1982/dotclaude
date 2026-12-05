@@ -3,7 +3,7 @@ name: create-pr
 description: Use when creating a pull request for the current branch, which is already committed and pushed. Asks for linked issues and CodeQL alerts, infers labels, title and body with a per-file risk section from the diff, shows one preview and creates the PR with gh. Only creates; stops when the branch already has an open PR.
 disable-model-invocation: true
 compatibility: Requires git, gh CLI, jq and internet access to GitHub
-argument-hint: '[--issue numbers-or-na] [--alert numbers-or-na]'
+argument-hint: '[--issue numbers-or-urls-or-na] [--alert numbers-or-urls-or-na]'
 ---
 
 # create-pr
@@ -30,7 +30,7 @@ Store the value of `--issue` as `<issue-arg>` and the value of `--alert` as `<al
 
 Anything else (a token that is neither `--issue`, `--alert` nor part of a value, or an option without a value) → stop:
 
-> "Usage: `/create-pr [--issue <numbers>] [--alert <numbers>]` — numbers comma-separated, or N/A."
+> "Usage: `/create-pr [--issue <numbers or URLs>] [--alert <numbers or URLs>]` — comma-separated, or N/A."
 
 **Precondition 2 — Preflight**
 
@@ -94,7 +94,7 @@ Run the procedure below twice, first for issues, then for CodeQL alerts. What di
 |  | Issues | CodeQL alerts |
 | --- | --- | --- |
 | Argument | `<issue-arg>` | `<alert-arg>` |
-| Question | "Issue number(s) this PR closes? (comma-separated, e.g. 38, 42 — or N/A) Issues must be in this repository." | "CodeQL alert number(s) this PR fixes? (comma-separated, e.g. 3, 5 — or N/A) Alerts must be in this repository." |
+| Question | "Issue number(s) or URL(s) this PR closes? (comma-separated, e.g. 38, 42 or https://github.com/<owner>/<repo>/issues/38 — or N/A) Issues must be in this repository." | "CodeQL alert number(s) or URL(s) this PR fixes? (comma-separated, e.g. 3, 5 or https://github.com/<owner>/<repo>/security/code-scanning/3 — or N/A) Alerts must be in this repository." |
 | Answer file | `<pr-dir>/issue-answer.txt` | `<pr-dir>/alert-answer.txt` |
 | Command | `bash "${CLAUDE_PLUGIN_ROOT}/scripts/pr-data.sh" links issue "<pr-dir>"` | `bash "${CLAUDE_PLUGIN_ROOT}/scripts/pr-data.sh" links alert "<pr-dir>"` |
 | Item title | the issue title | the rule id |

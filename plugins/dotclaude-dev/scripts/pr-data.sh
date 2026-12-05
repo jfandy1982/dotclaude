@@ -18,10 +18,11 @@
 #       (missing parts null), written to <pr-dir>/alert-<alert-number>.json, prints "#<number> <ruleId> (<state>)"
 #   pr-data.sh links <issue|alert> <pr-dir>
 #       the answer of the author to "which issues / alerts", as typed, is in <pr-dir>/issue-answer.txt or alert-answer.txt
-#       (written by the skill, never put into a command). N/A in any case means none; otherwise numbers separated by commas,
-#       spaces around them allowed. Cleans the list (no leading zeros, ascending, no duplicates), runs issue or alert for each
-#       number one after the other, and prints {status, items, notFound}:
-#       status "none" (N/A), "invalid" (anything else than numbers, or only zeros) or "ok";
+#       (written by the skill, never put into a command). N/A in any case means none; otherwise numbers or URLs of this repository
+#       (issue: .../issues/<n> or .../pull/<n>; alert: .../security/code-scanning/<n>) separated by commas, spaces around them
+#       allowed. Cleans the list (no leading zeros, ascending, no duplicates), runs issue or alert for each
+#       number one after the other, and prints {status, items, notFound, notIssue}:
+#       status "none" (N/A), "invalid" (anything else, a URL of another repository or of the wrong shape, or only zeros) or "ok";
 #       items [{number, state, title, open}] (title: the issue title, for an alert its rule id; open: issue OPEN, alert open);
 #       notFound [number]: numbers GitHub does not have (not_found of that call);
 #       notIssue [number]: issue numbers that are PRs (gh issue view answers for a PR too; its URL has /pull/), not in items.
@@ -174,8 +175,40 @@ links_output() {
   return 0
 }
 
+# answer_numbers <issue|alert> <answer>: the numbers of an answer, one per line, cleaned (no leading zeros, ascending, no duplicates).
+# The answer is a comma-separated list of numbers and URLs of this repository: https://<host>/<owner>/<repo>/issues/<n> (or /pull/<n>,
+# which gh issue view then reports as a PR) for issues, https://<host>/<owner>/<repo>/security/code-scanning/<n> for alerts, with
+# ?query, #fragment or more path allowed after the number. Fails (nothing printed) for an empty item, a newline, a URL of another
+# repository or host, a URL of the wrong shape, or when only zeros are left.
+answer_numbers() {
+  local kind=$1 answer=$2 item number found="" path_re repo_re
+  local -a parts
+  [[ $answer != *$'\n'* && $answer != ,* && $answer != *, ]] || return 1
+  if [[ $kind == issue ]]; then path_re='(issues|pull)'; else path_re='security/code-scanning'; fi
+  repo_re='^[Hh][Tt][Tt][Pp][Ss]?://([^/[:space:]]+)/([^/[:space:]]+/[^/[:space:]]+)/'"$path_re"'/([0-9]+)([/?#].*)?$'
+  IFS=',' read -r -a parts <<< "$answer"
+  for item in "${parts[@]}"; do
+    item=$(printf '%s' "$item" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+    if [[ $item =~ ^[0-9]+$ ]]; then
+      number=$item
+    elif [[ $item =~ $repo_re ]]; then
+      # the first two groups are host and owner/repo; the number is the last group of the path
+      [[ $(printf '%s' "${BASH_REMATCH[1]}" | tr "$UPPER" "$LOWER") == "$(printf '%s' "$HOST" | tr "$UPPER" "$LOWER")" ]] || return 1
+      [[ $(printf '%s' "${BASH_REMATCH[2]}" | tr "$UPPER" "$LOWER") == "$(printf '%s' "$REPO_PATH" | tr "$UPPER" "$LOWER")" ]] || return 1
+      if [[ $kind == issue ]]; then number=${BASH_REMATCH[4]}; else number=${BASH_REMATCH[3]}; fi
+    else
+      return 1
+    fi
+    number=$(printf '%s' "$number" | sed -e 's/^0*//')
+    [[ -z $number ]] || found="$found$number"$'\n'
+  done
+  [[ -n $found ]] || return 1
+  printf '%s' "$found" | sort -nu
+  return 0
+}
+
 cmd_links() {
-  local kind=$1 dir=$2 file answer re numbers number code item stderr_file items="" missing="" pulls=""
+  local kind=$1 dir=$2 file answer numbers number code item stderr_file items="" missing="" pulls=""
   [[ $kind == issue || $kind == alert ]] || usage
   file="$dir/$kind-answer.txt"
   [[ -f $file ]] || die "$kind-answer.txt" "Folder $dir has no $kind-answer.txt. Write the answer of the author first."
@@ -184,10 +217,8 @@ cmd_links() {
     links_output none "" ""
     return 0
   fi
-  re='^[0-9]+([[:space:]]*,[[:space:]]*[0-9]+)*$'
-  numbers=""
-  # every character that is no digit separates numbers; the answer is known to hold only digits, commas and spaces
-  [[ $answer =~ $re ]] && numbers=$(printf '%s\n' "$answer" | tr -cs '0-9' '\n' | sed -e 's/^0*//' -e '/./!d' | sort -nu)
+  load_preflight "$dir"
+  numbers=$(answer_numbers "$kind" "$answer") || numbers=""
   if [[ -z $numbers ]]; then
     links_output invalid "" ""
     return 0

@@ -23,7 +23,7 @@ A skill moves from "in development" to "stable" when a real end-to-end run has p
 
 ### Arguments
 
-- `create-pr [--issue <numbers or N/A>] [--alert <numbers or N/A>]` — numbers are comma-separated. Given, they replace the two questions for issue numbers and CodeQL alert numbers.
+- `create-pr [--issue <numbers, URLs or N/A>] [--alert <numbers, URLs or N/A>]` — comma-separated numbers or URLs of this repository (`.../issues/<n>`, `.../security/code-scanning/<n>`). Given, they replace the two questions for issues and CodeQL alerts.
 - `review-pr [--pr <PR number or URL>]` — a missing PR is asked for.
 - `doctor` — no arguments.
 
