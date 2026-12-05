@@ -70,7 +70,7 @@ Then check whether the PR is in scope. The script reads `pr.json` and `preflight
 bash "${CLAUDE_PLUGIN_ROOT}/scripts/pr-data.sh" gate "<pr-dir>"
 ```
 
-Non-zero exit → stop, as described in Precondition 2. Otherwise:
+Then:
 
 - `warning` is not `null` → print it as one plain line (the PR was authored by the user running the skill; the warning never stops the skill).
 - `verdict` is `stop` → stop with `message`.
@@ -99,7 +99,7 @@ Run these steps in this exact order. All preconditions have passed, so nothing i
 
 ### Step 1 — PR context
 
-Collects what the reviewers need to know about the PR. Nothing in this section stops the skill: whatever is missing or cannot be read is a warning. The body sections below print a summary; linked issues, CI status and prior feedback are only collected, so they print nothing unless a warning applies.
+Collects what the reviewers need to know about the PR. A failing script call stops the run, as in Precondition 2. The body sections print a summary; linked issues, CI status and prior feedback are only collected, so they print nothing unless a warning applies.
 
 #### Body sections
 
@@ -109,7 +109,7 @@ Prints the summary of the PR body. The parser runs again on purpose: its JSON co
 jq -Rs -f "${CLAUDE_PLUGIN_ROOT}/scripts/pr-body-parse.jq" "<pr-dir>/body.txt" | jq -c -f "${CLAUDE_PLUGIN_ROOT}/scripts/pr-context-line.jq"
 ```
 
-Non-zero exit → print "Warning: the PR context line could not be built." and continue. Otherwise print `line` as its own message and each entry of `warnings` as its own line.
+Print `line` as its own message and each entry of `warnings` as its own line.
 
 #### Linked issues
 
@@ -119,7 +119,6 @@ Non-zero exit → print "Warning: the PR context line could not be built." and c
 bash "${CLAUDE_PLUGIN_ROOT}/scripts/pr-data.sh" links issue "<pr-dir>"
 ```
 
-- Non-zero exit → print "Warning: " and the `message`, and continue without linked issues.
 - `status` is `invalid` → print "Warning: the linked issue numbers could not be read." and continue.
 - Every number in `notFound` → print "Warning: issue #<number> was not found." and continue. Nothing is asked.
 - Otherwise store `items` as `<linked-issues>`. The details stay in `<pr-dir>`.
@@ -132,7 +131,7 @@ The status was fetched with the PR; the script reads it from `pr.json`:
 bash "${CLAUDE_PLUGIN_ROOT}/scripts/pr-data.sh" ci "<pr-dir>"
 ```
 
-Non-zero exit → print "Warning: " and the `message`, and leave `<ci-status>` unset. Otherwise store the printed JSON as `<ci-status>`. A PR without any check is normal: nothing passed, failed or pending. Do not wait for pending checks.
+Store the printed JSON as `<ci-status>`. A PR without any check is normal: nothing passed, failed or pending. Do not wait for pending checks.
 
 #### Prior feedback
 
@@ -144,7 +143,7 @@ Comments and reviews were fetched with the PR. The script adds all pages of the 
 bash "${CLAUDE_PLUGIN_ROOT}/scripts/pr-data.sh" feedback <pr.number> "<pr-dir>"
 ```
 
-Non-zero exit → print "Warning: " and the `message`, followed by "Findings are not checked against the existing comments.". The script writes no file then. Otherwise store the printed counts as `<prior-feedback>`. The comments themselves stay in `<pr-dir>/feedback.json`, which can be long.
+Store the printed counts as `<prior-feedback>`. The comments themselves stay in `<pr-dir>/feedback.json`, which can be long.
 
 ### Step 2 — Workspace
 
@@ -158,7 +157,7 @@ One script fetches the head of the PR, checks that `<pr.headRefOid>` is part of 
 bash "${CLAUDE_PLUGIN_ROOT}/scripts/pr-refs.sh" "<pr-dir>"
 ```
 
-Non-zero exit → stop, as described in Precondition 2. A PR that was force-pushed since Precondition 3 ends here too.
+A PR that was force-pushed since Precondition 3 ends here too.
 
 The review runs on `<pr.headRefOid>`, the commit `<pr>` describes, even if the PR got new commits since Precondition 3. The merge base is taken against the base branch as it is now, which is what GitHub shows for the PR.
 
