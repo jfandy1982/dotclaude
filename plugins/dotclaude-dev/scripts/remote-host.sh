@@ -5,7 +5,7 @@
 #   remote-host.sh --url <url>
 #       prints the host of the URL
 # Understands https://, http://, git@host:path, ssh://git@host:port/path and user@ in an https URL.
-# The host has letters, digits, . _ and - only (the doctor puts it into a command); anything else is "other", cannot read a host.
+# The host starts with a letter or digit and has letters, digits, . _ and - only (the doctor puts it into a command); anything else is "other", cannot read a host.
 # Errors follow the contract in contract.sh; a remote that does not exist is "other", not "not_found" (11 means GitHub said so).
 # Portable to bash 3.2 and BSD tools (macOS): no GNU-only options.
 set -u -o pipefail
@@ -36,7 +36,7 @@ main() {
   # user and password of an http(s) URL can be a token: they never leave this script (the user of an ssh URL is no secret)
   url=$(printf '%s\n' "$url" | sed -E 's#^([Hh][Tt][Tt][Pp][Ss]?://)[^/]*@#\1#')
   host=$(host_of "$url")
-  # a relative path such as ../other.git has "." as its host; the doctor puts the host into a command, so only host characters pass
+  # a relative path such as ../other.git has ".." as its host; the doctor puts the host into a command, so only host characters pass
   [[ $host =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "remote host" "Cannot read a host from the URL $url."
   [[ $count -eq 2 ]] || printf '%s\n' "$url"
   printf '%s\n' "$host"

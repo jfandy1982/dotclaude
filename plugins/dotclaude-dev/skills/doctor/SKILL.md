@@ -36,7 +36,7 @@ Run every check below and store each result before moving to Step 2. No fixing y
 | `gh` |
 | `jq` |
 
-**GitHub login** — the check `preflight.sh` makes, in the current directory. It runs only inside a git repository that has a remote `origin`; elsewhere, or when `gh` is missing, the status is `not-checked`. Like preflight, it covers `origin` only. Take the host from the second printed line:
+**GitHub login** — the check `preflight.sh` makes, in the current directory. It runs only inside a git repository that has a remote `origin`; elsewhere, or when `gh` is missing, the status is `not-checked`. Like the preflight of review-pr, it covers `origin` only. Take the host from the second printed line:
 
 ```bash
 bash "${CLAUDE_PLUGIN_ROOT}/scripts/remote-host.sh" origin

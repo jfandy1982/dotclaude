@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Checks on the review worktree of review-pr, run in the worktree (the current directory).
 #   review-worktree.sh resume-line <previous-head> <head>
-#       prints the extra line of the confirmation of a resumed worktree, or nothing:
+#       prints the extra line of the confirmation of a resumed worktree, always exactly one:
 #       "Nothing new since the last review." (same commit), "1 new commit since the last review." or
 #       "<n> new commits since the last review." (previous-head is part of head), or the force-push line
 #       (previous-head is not part of head). When git cannot compare the two (a commit that is not in the repository), it prints

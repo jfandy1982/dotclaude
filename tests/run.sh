@@ -113,10 +113,12 @@ expect_jq() {
 new_stub() {
   local dir repo_flag='--repo'
   dir=$(mktemp -d "$tmp/stub-XXXXXX") || return 1
-  printf '%s\n' "$repo_flag" '--json number,url,title,body,labels,files' > "$dir/pr-view.args"
-  printf '%s\n' "$repo_flag" '--json number,title,state,body,labels' > "$dir/issue-view.args"
+  # one text per requested field: a field that a script stops asking for fails a test (the canned answers carry every field anyway)
+  printf '%s\n' "$repo_flag" '--json number,url,title,body,labels,files' ',author,' ',state,' ',isDraft,' ',isCrossRepository,' ',baseRefName,' ',headRefName,' \
+    ',headRefOid,' ',additions,' ',deletions,' ',changedFiles,' ',statusCheckRollup,' ',comments,' ',reviews' > "$dir/pr-view.args"
+  printf '%s\n' "$repo_flag" '--json number,title,state,body,labels,url' > "$dir/issue-view.args"
   printf '%s\n' "$repo_flag" '--json name,description' '--limit 50' > "$dir/label-list.args"
-  printf '%s\n' "$repo_flag" '--head' '--state open' '--json number,title,url' > "$dir/pr-list.args"
+  printf '%s\n' "$repo_flag" '--head' '--state open' '--json number,title,url,isCrossRepository' > "$dir/pr-list.args"
   printf '%s\n' "$repo_flag" '--assignee @me' '--title' '--body-file' > "$dir/pr-create.args"
   printf '%s\n' '--json url,nameWithOwner,defaultBranchRef' > "$dir/repo-view.args"
   printf '%s\n' '--hostname' > "$dir/api.args"
@@ -1396,10 +1398,13 @@ expect_in_file "branch-diff/file: old path shows the change" "$tmp/data.out" "+l
 PLAIN_DIR="$bd_moved" run_plain "$diff_script" file origin main lock/yarn.lock a b
 expect_error "branch-diff/usage: file with too many arguments" 2 usage false
 
-PLAIN_DIR="$bd_repo" run_plain "$diff_script" files nowhere main "$bd_dir"
-expect_error "branch-diff/unknown remote" 1 other false
-PLAIN_DIR="$bd_repo" run_plain "$diff_script" files origin missing-branch "$bd_dir"
-expect_error "branch-diff/unknown branch" 1 other false
+# a fresh folder for each: an earlier run left diff/ in $bd_dir, and the script would stop there before it looks at the branch
+bd_fresh=$(mktemp -d "$tmp/folder-XXXXXX")
+PLAIN_DIR="$bd_repo" run_plain "$diff_script" files nowhere main "$bd_fresh"
+expect_error_text "branch-diff/unknown remote" 1 other false "No remote-tracking branch nowhere/main"
+bd_fresh=$(mktemp -d "$tmp/folder-XXXXXX")
+PLAIN_DIR="$bd_repo" run_plain "$diff_script" files origin missing-branch "$bd_fresh"
+expect_error_text "branch-diff/unknown branch" 1 other false "No remote-tracking branch origin/missing-branch"
 PLAIN_DIR="$bd_repo" run_plain "$diff_script" file origin missing-branch base.txt
 expect_error "branch-diff/file: unknown branch" 1 other false
 PLAIN_DIR="$bd_repo" run_plain "$diff_script" files origin main "$tmp/no-such-folder"
@@ -1709,6 +1714,23 @@ run_plain "$checklist_script" origin
 expect_error "pr-checklist/usage: one argument" 2 usage false
 run_plain "$checklist_script" origin main extra
 expect_error "pr-checklist/usage: three arguments" 2 usage false
+
+# the range is the merge base (three dots): files that main got after the branch was cut are not part of the change of the branch
+mb_repo=$(mktemp -d "$tmp/mb-XXXXXX")
+make_branch_repo "$mb_repo"
+echo f > "$mb_repo/feat.txt"
+commit_all "$mb_repo"
+git -C "$mb_repo" checkout -q main
+echo m > "$mb_repo/main-only.txt"
+commit_all "$mb_repo"
+git -C "$mb_repo" update-ref refs/remotes/origin/main HEAD
+git -C "$mb_repo" checkout -q feature
+printf '%s\n' 'main-only.txt|Main item' 'feat.txt|Feature item' | write_checklist "$mb_repo"
+mb_fresh=$(mktemp -d "$tmp/folder-XXXXXX")
+PLAIN_DIR="$mb_repo" run_plain "$diff_script" files origin main "$mb_fresh"
+expect_jq "merge-base/branch-diff lists only the files of the branch, not the ones main got later" '(map(.path) | sort) == ["feat.txt"]'
+PLAIN_DIR="$mb_repo" run_plain "$checklist_script" origin main
+expect_jq "merge-base/pr-checklist matches only the files of the branch" '. == {state: "ok", items: ["Feature item"]}'
 
 # ---- git failures: run_git puts git's own reason into the message ----
 
@@ -2491,7 +2513,7 @@ commit_all "$wt_repo"
 WT_SIDE=$(git -C "$wt_repo" rev-parse HEAD)
 git -C "$wt_repo" checkout -q feature
 
-# expect_wt_line <name> <previous> <head> <text>: resume-line prints exactly the text (empty: nothing) and exits 0
+# expect_wt_line <name> <previous> <head> <text>: resume-line prints exactly the text and exits 0
 expect_wt_line() {
   local name=$1 previous=$2 head=$3 text=$4
   PLAIN_DIR="$wt_repo" run_plain "$wt_script" resume-line "$previous" "$head"

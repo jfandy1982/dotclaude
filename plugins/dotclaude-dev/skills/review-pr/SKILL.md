@@ -1,6 +1,6 @@
 ---
 name: review-pr
-description: Use when preparing the review of an open pull request whose body has a File risk section. Currently only prepares an isolated worktree, collects the PR context and lists the changed files; the review itself is not implemented yet. Does not handle drafts, fork PRs or deployment PRs.
+description: Use when preparing the review of an open pull request whose body has a File risk section. Currently only prepares an isolated worktree, collects the PR context and lists the changed files; the review itself is not implemented yet. Does not handle drafts, closed PRs, fork PRs or deployment PRs.
 disable-model-invocation: true
 compatibility: Requires git, gh CLI, jq and internet access to GitHub
 argument-hint: '[--pr number-or-url]'
@@ -46,11 +46,11 @@ Non-zero exit → stop with the `message` of the JSON line the script wrote to s
 
 The script prints one JSON line. Store `prDir` as `<pr-dir>`. Host, repository URL, repository path and the login stay in `<pr-dir>/preflight.json`, where the scripts read them: do not copy them into later commands. Do not delete the folder.
 
-The folder holds `preflight.json`, `pr.json`, `body.txt` and what later steps add (`issue-<number>.json`, `feedback.json`). A missing file means that part was not collected. A run reads only files it created itself: every run starts a new folder and fetches everything again, also for a resumed review.
+The folder holds `preflight.json`, `pr.json`, `body.txt`, the files this skill writes itself (`pr-arg.txt`, `issue-answer.txt`) and what later steps collect (`issue-<number>.json`, `feedback.json`). A missing file means that part was not collected. A run reads only files it created itself: every run starts a new folder and fetches everything again, also for a resumed review.
 
 **Precondition 3 — Fetch the PR and check the gates**
 
-Write `<pr-arg>` exactly as given to `<pr-dir>/pr-arg.txt` with the Write tool (it never goes into a command: it can hold quotes and backticks). The script accepts a PR number or a PR URL (`http://` or `https://`) and refuses anything else, such as a branch name, `#42` or a flag, before `gh` is called. Fetch the PR in one call. The script writes `pr.json` (every fetched field plus `baseRefOid`, `sameRepo` and `isDeployment`) and `body.txt`, and prints everything but the bulky fields (body, files, comments, reviews, CI status):
+Write `<pr-arg>` exactly as given to `<pr-dir>/pr-arg.txt` with the Write tool (it never goes into a command: it can hold quotes and backticks). The script accepts a PR number or a PR URL of the shape `https://<host>/<owner>/<repo>/pull/<number>` (or `/issues/<number>`) and refuses anything else before `gh` is called: a flag, `#42` or a bare scheme is a usage error (exit 2), a URL of another shape and a number that is an issue stop with a message. Fetch the PR in one call. The script writes `pr.json` (every fetched field plus `baseRefOid`, `sameRepo` and `isDeployment`) and `body.txt`, and prints everything but the bulky fields (body, files, comments, reviews, CI status):
 
 ```bash
 bash "${CLAUDE_PLUGIN_ROOT}/scripts/pr-data.sh" pr "<pr-dir>"
@@ -62,7 +62,7 @@ Exit code 2 (`<pr-arg>` is neither a PR number nor a PR URL) → stop:
 
 Store the printed JSON as `<pr>`. Reuse `<pr>` and `<pr-dir>` in later steps, do not re-fetch. `<pr.files>` is not in `<pr>`; read it from `<pr-dir>/pr.json` when needed. The body is in `<pr-dir>/body.txt`.
 
-Then check whether the PR is in scope. The script reads `pr.json` and `preflight.json` and prints one JSON line `{verdict, message, warning}` (it exits 0 in every case):
+Then check whether the PR is in scope. The script reads `pr.json` and `preflight.json` and prints one JSON line `{verdict, message, warning}` (it exits 0 for every verdict):
 
 ```bash
 bash "${CLAUDE_PLUGIN_ROOT}/scripts/pr-data.sh" gate "<pr-dir>"
@@ -199,7 +199,7 @@ git rev-parse --show-toplevel
 
 Non-zero exit → stop with "Could not read the path of the worktree `review-pr-<pr.number>`." Otherwise store the printed path as `<worktree>`.
 
-If `<previous-head>` is set, work out the extra line of the confirmation now, before anything is printed. The script prints one line, or nothing:
+If `<previous-head>` is set, work out the extra line of the confirmation now, before anything is printed. The script prints one line:
 
 ```bash
 bash "${CLAUDE_PLUGIN_ROOT}/scripts/review-worktree.sh" resume-line "<previous-head>" "<pr.headRefOid>"
@@ -218,7 +218,7 @@ The first line is:
 - `<resumed>` is false → ``Worktree is ready for review: `review-pr-<pr.number>` ``
 - `<resumed>` is true → ``Reusing existing worktree for review: `review-pr-<pr.number>` ``
 
-If the script printed a line, print it directly below the first line.
+If you ran the script, print its line directly below the first line.
 
 ### Step 3 — Review (placeholder)
 

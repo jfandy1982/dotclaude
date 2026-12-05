@@ -36,7 +36,7 @@ A skill moves from "in development" to "stable" when a real end-to-end run has p
 
 ### Temporary files
 
-Each run of `create-pr` or `review-pr` works in a new folder under `$TMPDIR/dotclaude-dev` (`/tmp/dotclaude-dev` when `TMPDIR` is not set), named `create-pr-<random>` or `review-pr-<random>`. It holds what the run collected (`preflight.json`, `pr.json`, `body.txt`, diffs, labels and so on). Every script call also leaves a small `stderr-<random>` file there. The scripts never delete anything; cleaning the temporary folder is left to the operating system.
+Each run of `create-pr` or `review-pr` works in a new folder under `$TMPDIR/dotclaude-dev` (`/tmp/dotclaude-dev` when `TMPDIR` is not set), named `create-pr-<random>` or `review-pr-<random>`. It holds what the run collected (`preflight.json`, `pr.json`, `body.txt`, diffs, labels and so on). Every script call also leaves a small `stderr-<random>` file directly in `$TMPDIR/dotclaude-dev`, next to those folders. The scripts never delete anything; cleaning the temporary folder is left to the operating system.
 
 ## Prerequisites
 
@@ -54,5 +54,5 @@ The scripts were tested with git 2.43.0, jq 1.7, gh 2.45.0 and bash 5.2. They ar
 ## Known limitations
 
 - **create-pr:** it only creates a PR. When the branch already has an open PR, it stops. It always targets the default branch (no stacked branches or base option), and a PR from a fork would target the fork itself.
-- **review-pr:** it does not review PRs from forks, drafts and deployment PRs (`type: deployment`).
-- **Updates:** a change in the repository reaches an installed plugin only with a new version (the version in `plugin.json`). The installed copy of 0.5.0 holds no scripts, so `claude --plugin-dir` is the way to try newer text.
+- **review-pr:** it does not review PRs from forks, drafts, closed or merged PRs, deployment PRs (`type: deployment`) and PRs of another repository than `origin`.
+- **Updates:** a change in the repository reaches an installed plugin only with a new version (the version in `plugin.json`). Until then, `claude --plugin-dir` is the way to try newer text.

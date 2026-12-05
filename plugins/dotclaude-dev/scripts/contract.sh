@@ -1,5 +1,5 @@
 # Error contract of the scripts that call gh or git (preflight.sh, branch-state.sh, pr-data.sh, pr-create.sh, pr-refs.sh, pr-body-check.sh, remote-host.sh, branch-diff.sh, pr-checklist.sh, review-worktree.sh). Sourced, not run.
-# The sourcing script sets SCRIPT and SUBCOMMANDS (for the usage message) and may set VERB (default "read", "create" for writes).
+# The sourcing script sets SCRIPT and SUBCOMMANDS (for the usage message) and may set VERB (default "read", "create" for writes, "fetch" for git fetch).
 # On failure: nothing on stdout, one JSON line on stderr {error, exit, retryable, what, message}
 # and a fixed exit code: 10 auth, 11 not_found, 12 rate_limited, 13 network, 1 other, 2 usage.
 # Everything the scripts write lives under TEMP_BASE ($TMPDIR/dotclaude-dev) and is never deleted by them: the folders have unique names, and cleaning the temporary folder is left to the OS.
@@ -93,7 +93,7 @@ run_gh() {
 }
 
 # run_git <what> <git-arguments...>: runs git with its stdout passed through, so the caller can capture it or redirect it to a file.
-# git errors are local (no login, no rate limit, no network) and not retryable: always "other", with git's own first error line in the message.
+# git errors are not classified (no auth, rate limit or network class) and not retryable: always "other", with git's own first error line in the message.
 # A failed call never reaches the caller; inside $(...) the exit only ends the subshell, so write: x=$(run_git ...) || exit $?
 run_git() {
   local what=$1 code=0 first
