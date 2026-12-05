@@ -140,7 +140,7 @@ The script writes the labels that may be chosen to `<pr-dir>/labels.json` and pr
 **Taxonomy detection** is done by the script:
 
 - `mode` is `taxonomy` → the printed labels are the ones with `type:` or `aspect:` prefix; use only those. Suppress all other labels (`priority:`, `status:`, community labels).
-- `mode` is `fallback` → no `type:`/`aspect:` labels exist; the printed labels are all repo labels. The enforcement rules below do not apply — suggest the most appropriate label from what is available, no minimum-selection required.
+- `mode` is `fallback` → no `type:`/`aspect:` labels exist; the printed labels are all repo labels. `noType` stays false — suggest the most appropriate label from what is available, no minimum-selection required.
 
 #### Commit type and label
 
@@ -167,12 +167,11 @@ Whenever a label is set or changed (initial inference, or a correction made in t
 bash "${CLAUDE_PLUGIN_ROOT}/scripts/pr-create.sh" check-labels "<pr-dir>"
 ```
 
-It prints `{unknown: [...]}`. For every name in `unknown`, do not ask: leave it out of `<selected-labels>`, note "Label `<name>` does not exist, dropped." and write `labels.txt` again. Never create a PR with a name that is not in `labels.json`; `pr-create.sh create` refuses it.
+It prints `{unknown, noType, conflicts}`:
 
-**Enforcement** (`taxonomy` mode only):
-
-- If no `type:` label was selected, note "No `type:` label selected." This does not block: labels can be adjusted on the PR afterward.
-- `type: deployment` cannot be combined with any other `type:` label. If both are selected, keep the selection and note "Conflict: `type: deployment` cannot be combined with `<other label>`." This blocks Step 7 until the author has resolved it in the loop.
+- Every name in `unknown`: do not ask, leave it out of `<selected-labels>`, note "Label `<name>` does not exist, dropped." and write `labels.txt` again. Never create a PR with a name that is not in `labels.json`; `pr-create.sh create` refuses it.
+- `noType` is true: note "No `type:` label selected." This does not block: labels can be adjusted on the PR afterward.
+- Every name in `conflicts` (`type: deployment` was selected together with it): keep the selection and note "Conflict: `type: deployment` cannot be combined with `<name>`." This blocks Step 7 until the author has resolved it in the loop.
 
 Steps 3 to 5 ask nothing: every note is shown in the Step 6 preview and corrected there.
 

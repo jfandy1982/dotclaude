@@ -134,6 +134,18 @@ expect_absent() {
   return 0
 }
 
+# expect_jq <name> <jq-filter> [jq-options...]: the last run succeeded and the filter is true on its stdout
+expect_jq() {
+  local name=$1 filter=$2
+  shift 2
+  if [[ $DATA_CODE -eq 0 ]] && jq -e "$@" "$filter" "$tmp/data.out" > /dev/null 2>&1; then
+    report "$name" ok
+  else
+    report "$name" fail "exit $DATA_CODE; stdout: $(cat "$tmp/data.out"); stderr: $(cat "$tmp/data.err")"
+  fi
+  return 0
+}
+
 # new_stub: a fresh folder of canned answers for the fake gh, with the flags each call must carry (a wrong flag fails the call, see stub/gh.sh)
 new_stub() {
   local dir repo_flag='--repo'
@@ -871,10 +883,10 @@ work_main=$work
 work=$cl_work
 printf '%s\n' "$label_bug" '' 'no-such-label' 'we$(ird) `name`' 'other' > "$work/labels.txt"
 run_plain "$create_script" check-labels "$work"
-expect_jq "check-labels/lists the names that labels.json lacks, empty lines ignored" '. == {unknown: ["no-such-label", "other"]}'
+expect_jq "check-labels/lists the names that labels.json lacks, empty lines ignored" '.unknown == ["no-such-label", "other"]'
 : > "$work/labels.txt"
 run_plain "$create_script" check-labels "$work"
-expect_jq "check-labels/an empty file has no unknown names" '. == {unknown: []}'
+expect_jq "check-labels/an empty file has no unknown names" '.unknown == []'
 rm "$work/labels.txt"
 run_plain "$create_script" check-labels "$work"
 expect_error_text "check-labels/no labels.txt" 1 other false "no labels.txt"
@@ -884,6 +896,29 @@ run_plain "$create_script" check-labels "$work"
 expect_error_text "check-labels/no labels.json" 1 other false "pr-create.sh labels first"
 run_plain "$create_script" check-labels
 expect_error "check-labels/usage: no folder" 2 usage false
+
+# check-labels: noType and conflicts look at the known names only (a taxonomy, and a repository without type: and aspect: labels)
+ck_dir=$(new_work)
+printf '%s\n' '[{"name":"type: bug"},{"name":"type: enhancement"},{"name":"type: deployment"},{"name":"aspect: ui"}]' > "$ck_dir/labels.json"
+# expect_label_checks <name> <expected-json> <label>...: check-labels on a labels.txt with these names (none: an empty file)
+expect_label_checks() {
+  local name=$1 want=$2
+  shift 2
+  if [[ $# -gt 0 ]]; then printf '%s\n' "$@" > "$ck_dir/labels.txt"; else : > "$ck_dir/labels.txt"; fi
+  run_plain "$create_script" check-labels "$ck_dir"
+  expect_jq "check-labels/$name" '. == $want' --argjson want "$want"
+  return 0
+}
+expect_label_checks "a type: label is enough" '{"unknown":[],"noType":false,"conflicts":[]}' "type: bug" "aspect: ui"
+expect_label_checks "an aspect: label alone has no type" '{"unknown":[],"noType":true,"conflicts":[]}' "aspect: ui"
+expect_label_checks "no label at all has no type in a taxonomy" '{"unknown":[],"noType":true,"conflicts":[]}'
+expect_label_checks "deployment alone is no conflict" '{"unknown":[],"noType":false,"conflicts":[]}' "type: deployment"
+expect_label_checks "deployment with another type is a conflict" '{"unknown":[],"noType":false,"conflicts":["type: bug","type: enhancement"]}' "type: deployment" "type: bug" "type: enhancement"
+expect_label_checks "an unknown type label does not count" '{"unknown":["type: nope"],"noType":true,"conflicts":[]}' "type: nope" "aspect: ui"
+expect_label_checks "an unknown type label next to deployment is no conflict" '{"unknown":["type: nope"],"noType":false,"conflicts":[]}' "type: nope" "type: deployment"
+printf '%s\n' '[{"name":"bug"},{"name":"ui"}]' > "$ck_dir/labels.json"
+expect_label_checks "a repository without type: and aspect: labels has no type rule" '{"unknown":[],"noType":false,"conflicts":[]}' "bug"
+expect_label_checks "the same with no label" '{"unknown":[],"noType":false,"conflicts":[]}'
 run_plain "$create_script" create "$work" no "$label_bug"
 expect_error "create/usage: labels are no arguments any more" 2 usage false
 work=$work_main
@@ -992,18 +1027,6 @@ commit_all() {
   local dir=$1
   git -C "$dir" add -A
   git -C "$dir" commit -q -m change
-  return 0
-}
-
-# expect_jq <name> <jq-filter> [jq-options...]: the last run succeeded and the filter is true on its stdout
-expect_jq() {
-  local name=$1 filter=$2
-  shift 2
-  if [[ $DATA_CODE -eq 0 ]] && jq -e "$@" "$filter" "$tmp/data.out" > /dev/null 2>&1; then
-    report "$name" ok
-  else
-    report "$name" fail "exit $DATA_CODE; stdout: $(cat "$tmp/data.out"); stderr: $(cat "$tmp/data.err")"
-  fi
   return 0
 }
 

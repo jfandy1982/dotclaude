@@ -6,8 +6,11 @@
 #       writes <pr-dir>/labels.json (the labels that may be chosen: the printed ones), prints {mode, labels}:
 #       "taxonomy" with the labels prefixed type: or aspect:, or "fallback" with all labels when there are none
 #   pr-create.sh check-labels <pr-dir>
-#       reads the label names (one per line) from <pr-dir>/labels.txt and prints {unknown: [...]}: the names that
-#       <pr-dir>/labels.json does not have. A label name is never typed into a command: GitHub allows any character in it.
+#       reads the label names (one per line) from <pr-dir>/labels.txt and prints {unknown, noType, conflicts}:
+#       unknown: the names that <pr-dir>/labels.json does not have;
+#       noType: true when labels.json is a taxonomy (has type: or aspect: labels) and no known selected label starts with "type:";
+#       conflicts: the other known type: labels when "type: deployment" is selected too, else [].
+#       noType and conflicts look at the known names only. A label name is never typed into a command: GitHub allows any character in it.
 #   pr-create.sh create <pr-dir> <yes|no>
 #       reads <pr-dir>/title.txt, <pr-dir>/body.txt and the labels from <pr-dir>/labels.txt (none when the file is
 #       missing or empty; a name that labels.json does not have stops the run), runs gh pr create (yes = draft),
@@ -48,7 +51,12 @@ cmd_check_labels() {
   local dir=$1 unknown
   [[ -f $dir/labels.txt ]] || die "labels.txt" "Folder $dir has no labels.txt. Write the labels first."
   unknown=$(unknown_labels "$dir") || exit $?
-  jq -nc --argjson unknown "$unknown" '{unknown: $unknown}'
+  jq -Rnc --slurpfile all "$dir/labels.json" --argjson unknown "$unknown" '
+    ([inputs | select(length > 0)] - $unknown | map(select(startswith("type:")))) as $types
+    | {unknown: $unknown,
+       noType: (($all[0] | any(.name | startswith("type:") or startswith("aspect:"))) and ($types | length) == 0),
+       conflicts: (if any($types[]; . == "type: deployment") then [$types[] | select(. != "type: deployment")] else [] end)}' "$dir/labels.txt" 2> /dev/null ||
+    die "labels.txt" "Cannot read the labels in $dir/labels.txt."
   return 0
 }
 
