@@ -41,6 +41,8 @@ main() {
   HOST=$host
   run_gh "the login on $host" api user --hostname "$host" --jq '.login'
   username=$OUT
+  # the gate of review-pr compares the author with this login: an empty answer would drop that check silently
+  [[ -n $username ]] || die "the login on $host" "GitHub returned no login for $host. Run \`gh auth login --hostname $host\`, then $(rerun)."
   run_gh "repository $remote_url" repo view "$remote_url" --json url,nameWithOwner,defaultBranchRef
   repo=$OUT
   default_branch=$(printf '%s' "$repo" | jq -r '.defaultBranchRef.name // empty' 2> /dev/null) ||

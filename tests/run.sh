@@ -343,6 +343,7 @@ check "pr/stdout leaves out the bulky fields" "$tmp/data.out" "$tmp/expected-std
 expect_text "pr/body.txt" "$PR_DIR/body.txt" "$(jq -r '.body' "$fixtures/gh/pr-base.json")"
 
 pr_variant "sameRepo is false for another repository" '.url = "https://github.example.local/x/y/pull/7"' '.sameRepo == false'
+pr_variant "sameRepo is false for a repository whose name starts like this one" '.url = "https://github.example.local/o/r2/pull/7"' '.sameRepo == false'
 pr_variant "sameRepo ignores letter case" '.url = "https://github.example.local/O/R/pull/7"' '.sameRepo == true'
 pr_variant "isDeployment is true for the deployment label" '.labels = [{"name": "type: deployment"}]' '.isDeployment == true'
 pr_variant "isDeployment is false without labels" '.labels = []' '.isDeployment == false'
@@ -528,6 +529,17 @@ cp "$tmp/links-issue-open.json" "$stub/issue-view-12.out"
 fail_stub "$stub" issue-view-9 1 "GraphQL: Could not resolve to an issue or pull request with the number of 9."
 run_links "$stub" issue '12, 9'
 expect_links "links/issue: found and not found numbers in one answer" '.status == "ok" and (.items | map(.number)) == [12] and .notFound == [9]'
+# the answer file of a Windows editor, and no preflight.json
+stub=$(new_stub)
+cp "$tmp/links-issue-open.json" "$stub/issue-view.out"
+run_links "$stub" issue $'12\r'
+expect_links "links/issue: a line ending of CR is not part of the number" '.status == "ok" and (.items | map(.number)) == [12]'
+run_links "$stub" issue $'N/A\r'
+expect_links "links/issue: N/A with a line ending of CR means none" '.status == "none"'
+stub=$(new_stub)
+NO_PREFLIGHT=1 run_links "$stub" issue '38'
+expect_error_text "links/issue: without preflight.json it stops before any call" 1 other false "Run preflight first"
+expect_no_call "links/issue: without preflight.json no gh call is made" "$stub" "issue view"
 # gh issue view answers for a PR number too: its URL has /pull/, so the number is reported as notIssue and is no item
 stub=$(new_stub)
 cp "$tmp/links-issue-open.json" "$stub/issue-view-12.out"
@@ -857,6 +869,20 @@ fail_stub "$stub" pr-view 1 "GraphQL: Could not resolve to a PullRequest with th
 fail_stub "$stub" api-issues-5 1 "gh: Not Found (HTTP 404)"
 run_pr "$stub" 5
 expect_error "pr/not found and no such issue either: the not found error stays" 11 not_found false
+# an issues answer that is not JSON, and a second pr view that fails for another reason
+stub=$(new_stub)
+fail_stub "$stub" pr-view 1 "GraphQL: Could not resolve to a PullRequest with the number of 5. (repository.pullRequest)"
+printf '%s\n' "$not_json" > "$stub/api-issues-5.out"
+run_pr "$stub" 5
+expect_error "pr/not found and an unreadable issues answer: the not found error stays" 11 not_found false
+stub=$(new_stub)
+printf '%s\n' 'no pull requests found for branch "https://github.example.local/o/r/issues/7"' > "$stub/pr-view.1.err"
+printf '%s\n' 1 > "$stub/pr-view.1.exit"
+printf '%s\n' 'authentication required' > "$stub/pr-view.2.err"
+printf '%s\n' 4 > "$stub/pr-view.2.exit"
+printf '%s\n' '{"number":7,"html_url":"https://github.example.local/o/r/pull/7","pull_request":{"url":"x"}}' > "$stub/api-issues-7.out"
+run_pr "$stub" 'https://github.example.local/o/r/issues/7'
+expect_error "pr/the second pr view fails: its own error is passed on" 10 auth false
 # a URL of another host is not asked about, and a PR that exists makes no issues call
 stub=$(new_stub)
 fail_stub "$stub" pr-view 1 "no pull requests found for branch x"
@@ -1026,11 +1052,32 @@ expect_no_call "create/an unknown label makes no gh call" "$stub" "pr create"
 stub=$(new_stub)
 : > "$work/labels.txt"
 run_stub "$stub" "$create_script" create "$work" no
+expect_call "create/an empty labels.txt still creates the PR" "$stub" "pr create"
 expect_no_call "create/no label flag with an empty labels.txt" "$stub" "--label"
 stub=$(new_stub)
 rm "$work/labels.txt"
 run_stub "$stub" "$create_script" create "$work" no
+expect_call "create/a missing labels.txt still creates the PR" "$stub" "pr create"
 expect_no_call "create/no label flag without labels.txt" "$stub" "--label"
+
+# a labels.json that cannot be read, or is missing, stops create: the labels cannot be checked (and gh is not called)
+a_work=$(new_work)
+printf '%s\n' 'a title' > "$a_work/title.txt"
+printf '%s\n' 'body text' > "$a_work/body.txt"
+printf '%s\n' "$label_bug" > "$a_work/labels.txt"
+printf '%s\n' "$not_json" > "$a_work/labels.json"
+stub=$(new_stub)
+run_stub "$stub" "$create_script" create "$a_work" no
+expect_error_text "create/a corrupt labels.json stops the run" 1 other false "Cannot read the labels"
+expect_no_call "create/a corrupt labels.json makes no gh call" "$stub" "pr create"
+rm "$a_work/labels.json"
+run_stub "$stub" "$create_script" create "$a_work" no
+expect_error_text "create/a missing labels.json stops the run" 1 other false "pr-create.sh labels first"
+# an empty label list from gh is the fallback mode with no labels
+stub=$(new_stub)
+printf '%s\n' '[]' > "$stub/label-list.out"
+run_stub "$stub" "$create_script" labels "$(new_work)"
+expect_jq "labels/an empty label list gives the fallback mode" '. == {mode: "fallback", labels: []}'
 
 # check-labels: the unknown names, never in a command (own folder, the one above is still used by the tests below)
 cl_work=$(new_work)
@@ -1772,6 +1819,8 @@ for failing in 'check-attr|attributes of' 'diff --no-color|diff of'; do
 done
 STUB_GIT_FAIL='rev-parse --show-toplevel' PLAIN_DIR="$cl_repo" run_plain "$checklist_script" origin main
 expect_error_text "git failure: pr-checklist when 'rev-parse --show-toplevel' fails" 1 other false "repository root"
+STUB_GIT_FAIL='diff' PLAIN_DIR="$cl_repo" run_plain "$checklist_script" origin main
+expect_error_text "git failure: pr-checklist when 'diff' fails" 1 other false "changed files of"
 
 # the diff folder cannot be created
 if [[ $(id -u) -eq 0 ]]; then
@@ -2013,6 +2062,10 @@ stub=$(pf_stub)
 fail_stub "$stub" api-user 4 "authentication required"
 pf_run "$stub" "$pf_case_tmp" review-pr origin
 expect_error_text "preflight/auth failure" 10 auth false '`/review-pr`'
+stub=$(pf_stub)
+: > "$stub/api-user.out"
+pf_run "$stub" "$pf_case_tmp" review-pr origin
+expect_error_text "preflight/an empty login stops the run" 1 other false "returned no login"
 
 stub=$(pf_stub)
 fail_stub "$stub" repo-view 1 "GraphQL: Could not resolve to a Repository with the name 'o/r'."
@@ -2094,6 +2147,7 @@ expect_error_text "preflight/create-pr: an unreadable PR list" 1 other false "Ca
 # review-pr asks no PR list
 stub=$(pf_stub)
 pf_run "$stub" "$pf_tmp" review-pr origin
+expect_jq "preflight/review-pr: the run succeeds" '.skill == "review-pr"'
 expect_no_call "preflight/review-pr: no open PR check" "$stub" "pr list"
 
 # names that the skill puts into commands: a shell character in the branch or the default branch stops the run, no folder
@@ -2528,6 +2582,7 @@ expect_wt_line() {
 expect_wt_line "resume-line: the same commit" "$WT_C4" "$WT_C4" 'Nothing new since the last review.'
 expect_wt_line "resume-line: three new commits" "$WT_C1" "$WT_C4" '3 new commits since the last review.'
 expect_wt_line "resume-line: one new commit" "$WT_C1" "$WT_C2" '1 new commit since the last review.'
+STUB_GIT_FAIL="rev-list --count" expect_wt_line "resume-line: a failing commit count says it could not compare" "$WT_C1" "$WT_C4" 'Could not compare with the last reviewed commit.'
 expect_wt_line "resume-line: a force-push" "$WT_SIDE" "$WT_C4" 'The PR was force-pushed: the previously reviewed commit is no longer part of it.'
 expect_wt_line "resume-line: a commit that is not in the repository says it could not compare" "$(printf 'a%.0s' $(seq 1 40))" "$WT_C4" 'Could not compare with the last reviewed commit.'
 
