@@ -50,7 +50,7 @@ cmd_pr() {
   local dir=$1 pr_arg json body repo_path number base pr_host
   load_preflight "$dir"
   [[ -f $dir/pr-arg.txt ]] || die "pr-arg.txt" "Folder $dir has no pr-arg.txt. Write the PR number or URL first."
-  pr_arg=$(sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' "$dir/pr-arg.txt")
+  pr_arg=$(sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' "$dir/pr-arg.txt" 2> /dev/null) || die "pr-arg.txt" "Cannot read $dir/pr-arg.txt."
   # only a number or a URL: anything else (--web, a branch name, #42) would reach gh as a flag or a different lookup
   [[ $pr_arg =~ ^[0-9]+$ || $pr_arg =~ ^https?://[^[:space:]]*$ ]] || usage
   run_gh "PR $pr_arg" pr view "$pr_arg" --repo "$REPO_URL" \
@@ -125,7 +125,7 @@ cmd_links() {
   [[ $kind == issue || $kind == alert ]] || usage
   file="$dir/$kind-answer.txt"
   [[ -f $file ]] || die "$kind-answer.txt" "Folder $dir has no $kind-answer.txt. Write the answer of the author first."
-  answer=$(sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' "$file")
+  answer=$(sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' "$file" 2> /dev/null) || die "$kind-answer.txt" "Cannot read $file."
   if [[ $(printf '%s' "$answer" | tr '[:upper:]' '[:lower:]') == "n/a" ]]; then
     links_output none "" ""
     return 0

@@ -26,6 +26,7 @@ export -f git
 
 # A test that calls a helper which is not defined (yet) would only print "command not found" and never count. Make that a failure
 # (the name goes to a file, because the call may run in a subshell, whose counters are lost)
+# shortcut: command_not_found_handle exists from bash 4.0; on bash 3.2 (macOS) the guard does nothing and a missing helper stays a plain "command not found" line
 command_not_found_handle() {
   echo "$1" >> "$tmp/not-found"
   return 127
@@ -725,6 +726,20 @@ for bad_pr_text in 'https://github.example.local/o/r/pull/7 --web' $'7\n8' $'htt
 done
 run_pr "$inj_stub" '  7  '
 [[ $DATA_CODE -eq 0 ]] && report "pr/spaces around the number are ignored" ok || report "pr/spaces around the number are ignored" fail "$(cat "$tmp/data.err")"
+# a file that cannot be read is reported as that, not as a wrong argument or an invalid answer (root ignores permissions: skipped there)
+unreadable_dir=$(new_work)
+printf '7' > "$unreadable_dir/pr-arg.txt"
+printf '38' > "$unreadable_dir/issue-answer.txt"
+chmod 000 "$unreadable_dir/pr-arg.txt" "$unreadable_dir/issue-answer.txt"
+if [[ ! -r $unreadable_dir/pr-arg.txt ]]; then
+  run_stub "$(new_stub)" "$script" pr "$unreadable_dir"
+  expect_error_text "pr/an unreadable pr-arg.txt is not a usage error" 1 other false "Cannot read"
+  run_stub "$(new_stub)" "$script" links issue "$unreadable_dir"
+  expect_error_text "links/an unreadable answer file is not an invalid answer" 1 other false "Cannot read"
+else
+  echo "skip  pr/unreadable files (root ignores file permissions)"
+fi
+chmod 600 "$unreadable_dir/pr-arg.txt" "$unreadable_dir/issue-answer.txt"
 NO_ARG_STUB=$(new_stub)
 no_arg_dir=$(new_work)
 run_stub "$NO_ARG_STUB" "$script" pr "$no_arg_dir"
@@ -2208,7 +2223,6 @@ run_gate '.'
 expect_gate "an open PR passes" ok "" ""
 run_gate '.sameRepo = false'
 expect_gate "a PR of another repository stops" stop "$gate_origin" ""
-run_gate '.state = "CLOSED"'
 run_gate '.state = "MERGED"'
 expect_gate "a merged PR stops" stop 'PR `7` is `MERGED` — review-pr only reviews open PRs.' ""
 run_gate '.isDraft = true'
@@ -2265,7 +2279,9 @@ expect_line "all buckets used, one-way, two issues" full-valid 'PR context: File
 expect_line "one bucket, two-way, no issue" minimal-valid 'PR context: File risk Low · Merge danger: two-way · Closes: none' '[]'
 expect_line "an empty File risk section warns" empty-section 'PR context: File risk none · Merge danger: two-way · Closes: #1' "$(jq -nc --arg w "$warn_empty" '[$w]')"
 expect_line "a Closes section without a number warns" closes-colon 'PR context: File risk Low · Merge danger: two-way · Closes: none' "$(jq -nc --arg w "$warn_closes" '[$w]')"
-expect_line "a missing File risk section gives none and no warning" missing-section 'PR context: File risk none · Merge danger: two-way · Closes: none' '[]'
+warn_missing='Warning: the PR body has no `## File risk` section, so the review has no per-file risk.'
+expect_line "a missing File risk section warns" missing-section 'PR context: File risk none · Merge danger: two-way · Closes: none' "$(jq -nc --arg w "$warn_missing" '[$w]')"
+expect_line "an empty body warns the same" empty-body 'PR context: File risk none · Merge danger: two-way · Closes: none' "$(jq -nc --arg w "$warn_missing" '[$w]')"
 printf '%s\n' '{"closes":{"state":"unparsed","numbers":[]},"fileRisk":{"state":"empty","Critical":[],"Medium":[],"Low":[]},"mergeDanger":null}' > "$tmp/both.json"
 jq -c -f "$context_filter" "$tmp/both.json" > "$tmp/data.out" 2> "$tmp/data.err"; DATA_CODE=$?
 expect_jq "context-line/both warnings, File risk first" '.warnings == [$a, $b]' --arg a "$warn_empty" --arg b "$warn_closes"
@@ -2496,7 +2512,7 @@ create_header=$(awk '/^---$/ { n++; next } n == 1' "$create_skill")
 if printf '%s\n' "$create_header" | grep -qE "^argument-hint: '.*--issue.*--alert.*'$"; then
   report "skills/create-pr has a quoted argument-hint for --issue and --alert" ok
 else
-  report "skills/create-pr has a quoted argument-hint for --issue and --alert" fail "argument-hint missing, not quoted or without --pr"
+  report "skills/create-pr has a quoted argument-hint for --issue and --alert" fail "argument-hint missing, not quoted or without --issue or --alert"
 fi
 
 review_header=$(awk '/^---$/ { n++; next } n == 1' "$review_skill")
