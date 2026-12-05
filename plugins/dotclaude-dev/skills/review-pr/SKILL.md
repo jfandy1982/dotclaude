@@ -213,10 +213,10 @@ From here on the session works inside the worktree. Every stop in Step 3 calls `
 If `<resumed>` is true, the worktree must be clean first:
 
 ```bash
-git status --porcelain
+bash "${CLAUDE_PLUGIN_ROOT}/scripts/review-worktree.sh" check-clean
 ```
 
-Any output, or a non-zero exit (the state is unknown) → call `ExitWorktree` with `keep`, then stop:
+The script prints `{ok, problems}`. `ok` is `false` (local changes, or the state is unknown) → call `ExitWorktree` with `keep`, then stop:
 
 > "The existing worktree `review-pr-<pr.number>` has local changes. Clean it up or remove it, then re-run `/review-pr`."
 
@@ -238,12 +238,11 @@ Non-zero exit → handle it like the failed checkout: call `ExitWorktree` the sa
 
 Store the printed path as `<worktree>`.
 
-If `<previous-head>` is set, work out the extra line of the confirmation now, before anything is printed:
+If `<previous-head>` is set, work out the extra line of the confirmation now, before anything is printed. The script prints one line, or nothing:
 
-- `<previous-head>` equals `<pr.headRefOid>` → `Nothing new since the last review.`
-- `git merge-base --is-ancestor "<previous-head>" "<pr.headRefOid>"` exits 0 → count with `git rev-list --count "<previous-head>..<pr.headRefOid>"` (non-zero exit → no extra line): a count of 1 gives `1 new commit since the last review.`, any other count `<commit-count> new commits since the last review.`
-- The same command exits 1 → `The PR was force-pushed: the previously reviewed commit is no longer part of it.`
-- Any other exit code → no extra line.
+```bash
+bash "${CLAUDE_PLUGIN_ROOT}/scripts/review-worktree.sh" resume-line "<previous-head>" "<pr.headRefOid>"
+```
 
 When all commands above have run, your next message is the confirmation: its own message, before any other question or tool call. A run without it is wrong. This applies to a new and to a resumed worktree alike: the first line tells which one it is. Replace the variables, print every line separately and the title exactly as it is, without quotes or escaping:
 
@@ -258,7 +257,7 @@ The first line is:
 - `<resumed>` is false → ``Worktree is ready for review: `review-pr-<pr.number>` ``
 - `<resumed>` is true → ``Reusing existing worktree for review: `review-pr-<pr.number>` ``
 
-If the extra line exists, print it directly below the first line.
+If the script printed a line, print it directly below the first line.
 
 ## Review (placeholder)
 
@@ -283,10 +282,9 @@ Ask with `AskUserQuestion`: "Remove or keep the worktree `review-pr-<pr.number>`
 **Remove** → first check that the worktree holds nothing but the PR head:
 
 ```bash
-git status --porcelain
-git rev-parse HEAD
+bash "${CLAUDE_PLUGIN_ROOT}/scripts/review-worktree.sh" check-clean "<pr.headRefOid>"
 ```
 
-Any output from `git status --porcelain`, a non-zero exit of either command (the state is unknown), or a printed commit other than `<pr.headRefOid>` → show what was found and ask whether to remove anyway or keep it; only the answer to remove anyway removes it, every other answer is Keep. Otherwise call `ExitWorktree` with `remove` and `discard_changes: true`. The tool always refuses without that flag, because it counts the PR's own commits as work that exists only in the worktree. The PR commits stay on GitHub.
+`ok` is `false` → show `problems` and ask whether to remove anyway or keep it; only the answer to remove anyway removes it, every other answer is Keep. Otherwise call `ExitWorktree` with `remove` and `discard_changes: true`. The tool always refuses without that flag, because it counts the PR's own commits as work that exists only in the worktree. The PR commits stay on GitHub.
 
 End the skill here.

@@ -41,6 +41,8 @@
 #       pr-data.sh gate: the verdict, message and warning for a fetched PR
 #   pr-context-line.jq
 #       pr-context-line.jq: the summary line and the two warnings of the PR context
+#   review-worktree.sh
+#       review-worktree.sh: the resume line of a review worktree and the clean check
 #   skills: the PR skills call their scripts and agree with each other
 #       the skills call their scripts, shared rules are equal in both, READMEs and manifests agree
 #   skills: manual-only, so the model never starts them from a loose description match
@@ -2269,6 +2271,89 @@ printf '%s\n' '{"closes":{"state":"unparsed","numbers":[]},"fileRisk":{"state":"
 jq -c -f "$context_filter" "$tmp/both.json" > "$tmp/data.out" 2> "$tmp/data.err"; DATA_CODE=$?
 expect_jq "context-line/both warnings, File risk first" '.warnings == [$a, $b]' --arg a "$warn_empty" --arg b "$warn_closes"
 
+# ---- review-worktree.sh ----
+# Real repositories with real commits; the scripts run in the repository like the skill runs them in the worktree.
+
+wt_script="$root/plugins/dotclaude-dev/scripts/review-worktree.sh"
+wt_repo=$(mktemp -d "$tmp/wt-XXXXXX")
+make_branch_repo "$wt_repo"
+WT_C1=$(git -C "$wt_repo" rev-parse HEAD)
+printf 'two\n' > "$wt_repo/two.txt"
+commit_all "$wt_repo"
+WT_C2=$(git -C "$wt_repo" rev-parse HEAD)
+printf 'three\n' > "$wt_repo/three.txt"
+commit_all "$wt_repo"
+printf 'four\n' > "$wt_repo/four.txt"
+commit_all "$wt_repo"
+WT_C4=$(git -C "$wt_repo" rev-parse HEAD)
+git -C "$wt_repo" checkout -q -b other "$WT_C1"
+printf 'side\n' > "$wt_repo/side.txt"
+commit_all "$wt_repo"
+WT_SIDE=$(git -C "$wt_repo" rev-parse HEAD)
+git -C "$wt_repo" checkout -q feature
+
+# expect_wt_line <name> <previous> <head> <text>: resume-line prints exactly the text (empty: nothing) and exits 0
+expect_wt_line() {
+  local name=$1 previous=$2 head=$3 text=$4
+  PLAIN_DIR="$wt_repo" run_plain "$wt_script" resume-line "$previous" "$head"
+  if [[ $DATA_CODE -eq 0 && $(cat "$tmp/data.out") == "$text" && ! -s "$tmp/data.err" ]]; then
+    report "worktree-script/$name" ok
+  else
+    report "worktree-script/$name" fail "exit $DATA_CODE; stdout: $(cat "$tmp/data.out"); stderr: $(cat "$tmp/data.err")"
+  fi
+  return 0
+}
+
+expect_wt_line "resume-line: the same commit" "$WT_C4" "$WT_C4" 'Nothing new since the last review.'
+expect_wt_line "resume-line: three new commits" "$WT_C1" "$WT_C4" '3 new commits since the last review.'
+expect_wt_line "resume-line: one new commit" "$WT_C1" "$WT_C2" '1 new commit since the last review.'
+expect_wt_line "resume-line: a force-push" "$WT_SIDE" "$WT_C4" 'The PR was force-pushed: the previously reviewed commit is no longer part of it.'
+expect_wt_line "resume-line: a commit that is not in the repository prints nothing" "$(printf 'a%.0s' $(seq 1 40))" "$WT_C4" ''
+
+# expect_clean <name> <dir> <jq-filter> [head]: check-clean in the directory exits 0 and the filter holds for its output
+expect_clean() {
+  local name=$1 dir=$2 filter=$3
+  shift 3
+  PLAIN_DIR="$dir" run_plain "$wt_script" check-clean "$@"
+  expect_jq "worktree-script/$name" "$filter"
+  return 0
+}
+
+expect_clean "check-clean: a clean tree" "$wt_repo" '. == {ok: true, problems: []}'
+expect_clean "check-clean: a clean tree at the expected head" "$wt_repo" '. == {ok: true, problems: []}' "$WT_C4"
+printf 'changed\n' > "$wt_repo/base.txt"
+expect_clean "check-clean: a modified file" "$wt_repo" '.ok == false and (.problems | length) == 1 and (.problems[0] | contains("base.txt"))'
+git -C "$wt_repo" checkout -q -- base.txt
+printf 'new\n' > "$wt_repo/untracked.txt"
+expect_clean "check-clean: an untracked file" "$wt_repo" '.ok == false and (.problems[0] | contains("untracked.txt"))'
+rm "$wt_repo/untracked.txt"
+expect_clean "check-clean: another head" "$wt_repo" '.ok == false and (.problems[0] | startswith("HEAD is "))' "$WT_C1"
+not_a_repo=$(mktemp -d "$tmp/wt-none-XXXXXX")
+expect_clean "check-clean: a directory that is not a repository is an unknown state" "$not_a_repo" '.ok == false and (.problems[0] | contains("unknown"))'
+STUB_GIT_FAIL="rev-parse HEAD" expect_clean "check-clean: a failing rev-parse is an unknown state" "$wt_repo" '.ok == false and (.problems[0] | contains("unknown"))' "$WT_C4"
+
+# a file name and an argument with shell syntax are data
+printf 'x\n' > "$wt_repo/"'x$(touch wt-pwned)'
+expect_clean "check-clean: a file name with shell syntax stays text" "$wt_repo" '.ok == false and (.problems[0] | contains("$(touch wt-pwned)"))'
+rm "$wt_repo/"'x$(touch wt-pwned)'
+expect_absent "check-clean: nothing ran for the file name" "$wt_repo/wt-pwned"
+PLAIN_DIR="$wt_repo" run_plain "$wt_script" check-clean '$(touch wt-pwned)'
+expect_error "worktree-script/check-clean: shell syntax as the head is a usage error" 2 usage false
+expect_absent "worktree-script/check-clean: nothing ran for the argument" "$wt_repo/wt-pwned"
+
+PLAIN_DIR="$wt_repo" run_plain "$wt_script" resume-line "$WT_C1"
+expect_error "worktree-script/usage: resume-line with one argument" 2 usage false
+PLAIN_DIR="$wt_repo" run_plain "$wt_script" resume-line xyz "$WT_C4"
+expect_error "worktree-script/usage: resume-line with a bad id" 2 usage false
+PLAIN_DIR="$wt_repo" run_plain "$wt_script" check-clean not-a-hex
+expect_error "worktree-script/usage: check-clean with a bad id" 2 usage false
+PLAIN_DIR="$wt_repo" run_plain "$wt_script" check-clean "$WT_C4" extra
+expect_error "worktree-script/usage: check-clean with two arguments" 2 usage false
+PLAIN_DIR="$wt_repo" run_plain "$wt_script" nothing
+expect_error "worktree-script/usage: an unknown subcommand" 2 usage false
+PLAIN_DIR="$wt_repo" run_plain "$wt_script"
+expect_error "worktree-script/usage: no subcommand" 2 usage false
+
 # ---- skills: the PR skills call their scripts and agree with each other ----
 # The wording of the skills is free to change. Checked here: each skill calls its scripts and a rule that both skills share is the same line in both
 # (compared with each other, never with a copy in this file).
@@ -2336,7 +2421,7 @@ expect_calls "skills/create-pr calls its scripts" "$create_skill" \
   'scripts/pr-data.sh" links issue' 'scripts/pr-data.sh" links alert' 'scripts/pr-create.sh" labels' 'scripts/pr-create.sh" check-labels' 'scripts/pr-body-check.sh"' 'scripts/pr-create.sh" create' \
   'references/pr-body.md'
 expect_calls "skills/review-pr calls its scripts" "$review_skill" \
-  'scripts/preflight.sh" review-pr origin' 'scripts/pr-data.sh" pr' 'scripts/pr-data.sh" gate' 'scripts/pr-context-line.jq' 'scripts/pr-data.sh" issue' 'scripts/pr-data.sh" ci' 'scripts/pr-data.sh" feedback' \
+  'scripts/preflight.sh" review-pr origin' 'scripts/pr-data.sh" pr' 'scripts/pr-data.sh" gate' 'scripts/pr-context-line.jq' 'scripts/review-worktree.sh" resume-line' 'scripts/review-worktree.sh" check-clean' 'scripts/pr-data.sh" issue' 'scripts/pr-data.sh" ci' 'scripts/pr-data.sh" feedback' \
   'scripts/pr-refs.sh"' 'scripts/pr-body-parse.jq"'
 
 # every reference that a skill names exists
