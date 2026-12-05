@@ -105,18 +105,13 @@ Collects what the reviewers need to know about the PR. It runs after the content
 
 ### Body sections
 
-Prints the summary of `<context>` from Gate 3. A `<context.mergeDanger>` of `null` means a two-way change.
+Prints the summary of the PR body. The parser runs again on purpose: its JSON comes from GitHub text and never goes into a command.
 
-Print the one-line summary as its own message: `PR context: File risk <buckets> · Merge danger: <one-way or two-way> · Closes: <#numbers or none>`, with:
+```bash
+jq -Rs -f "${CLAUDE_PLUGIN_ROOT}/scripts/pr-body-parse.jq" "<pr-dir>/body.txt" | jq -c -f "${CLAUDE_PLUGIN_ROOT}/scripts/pr-context-line.jq"
+```
 
-- `<buckets>` the names of the `<context.fileRisk>` buckets that have entries, in order critical · medium · low, or `none` when no bucket has entries.
-- the merge danger word `one-way` when `<context.mergeDanger>` is not `null`, otherwise `two-way`. Print the word only; the justification stays in `<context>`.
-- the numbers from `<context.closes.numbers>`, or `none`.
-
-Then print each warning that applies, as its own line:
-
-- `<context.fileRisk.state>` is `empty` → "Warning: the `## File risk` section has no file entries in the expected format, so the review has no per-file risk. Its raw text is kept as context."
-- `<context.closes.state>` is `unparsed` → "Warning: the `## Closes` section has no `Closes #<number>` line, so no linked issue is read."
+Non-zero exit → print "Warning: the PR context line could not be built." and continue. Otherwise print `line` as its own message and each entry of `warnings` as its own line.
 
 ### Linked issues
 

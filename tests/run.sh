@@ -39,6 +39,8 @@
 #       pr-refs.sh: PR head and base fetch, merge base, force-push, odd branch names
 #   pr-data.sh: gate
 #       pr-data.sh gate: the verdict, message and warning for a fetched PR
+#   pr-context-line.jq
+#       pr-context-line.jq: the summary line and the two warnings of the PR context
 #   skills: the PR skills call their scripts and agree with each other
 #       the skills call their scripts, shared rules are equal in both, READMEs and manifests agree
 #   skills: manual-only, so the model never starts them from a loose description match
@@ -2242,6 +2244,31 @@ expect_error "gate/no preflight.json" 1 other false
 run_stub "$(new_stub)" "$script" gate
 expect_error "gate/usage: no folder" 2 usage false
 
+# ---- pr-context-line.jq ----
+# The input is what pr-body-parse.jq prints; the fixtures of the parser are reused.
+
+context_filter="$root/plugins/dotclaude-dev/scripts/pr-context-line.jq"
+
+# expect_line <name> <fixture> <line> <warnings-json>: the fixture body, parsed and then summarized, gives this line and these warnings
+expect_line() {
+  local name=$1 fixture=$2 line=$3 warnings=$4
+  DATA_CODE=0
+  jq -Rs -f "$parser" "$fixtures/body/$fixture.txt" | jq -c -f "$context_filter" > "$tmp/data.out" 2> "$tmp/data.err" || DATA_CODE=$?
+  expect_jq "context-line/$name" '. == {line: $l, warnings: $w}' --arg l "$line" --argjson w "$warnings"
+  return 0
+}
+
+warn_empty='Warning: the `## File risk` section has no file entries in the expected format, so the review has no per-file risk. Its raw text is kept as context.'
+warn_closes='Warning: the `## Closes` section has no `Closes #<number>` line, so no linked issue is read.'
+expect_line "all buckets used, one-way, two issues" full-valid 'PR context: File risk Critical, Medium, Low · Merge danger: one-way · Closes: #38, #42' '[]'
+expect_line "one bucket, two-way, no issue" minimal-valid 'PR context: File risk Low · Merge danger: two-way · Closes: none' '[]'
+expect_line "an empty File risk section warns" empty-section 'PR context: File risk none · Merge danger: two-way · Closes: #1' "$(jq -nc --arg w "$warn_empty" '[$w]')"
+expect_line "a Closes section without a number warns" closes-colon 'PR context: File risk Low · Merge danger: two-way · Closes: none' "$(jq -nc --arg w "$warn_closes" '[$w]')"
+expect_line "a missing File risk section gives none and no warning" missing-section 'PR context: File risk none · Merge danger: two-way · Closes: none' '[]'
+printf '%s\n' '{"closes":{"state":"unparsed","numbers":[]},"fileRisk":{"state":"empty","Critical":[],"Medium":[],"Low":[]},"mergeDanger":null}' > "$tmp/both.json"
+jq -c -f "$context_filter" "$tmp/both.json" > "$tmp/data.out" 2> "$tmp/data.err"; DATA_CODE=$?
+expect_jq "context-line/both warnings, File risk first" '.warnings == [$a, $b]' --arg a "$warn_empty" --arg b "$warn_closes"
+
 # ---- skills: the PR skills call their scripts and agree with each other ----
 # The wording of the skills is free to change. Checked here: each skill calls its scripts and a rule that both skills share is the same line in both
 # (compared with each other, never with a copy in this file).
@@ -2309,7 +2336,7 @@ expect_calls "skills/create-pr calls its scripts" "$create_skill" \
   'scripts/pr-data.sh" links issue' 'scripts/pr-data.sh" links alert' 'scripts/pr-create.sh" labels' 'scripts/pr-create.sh" check-labels' 'scripts/pr-body-check.sh"' 'scripts/pr-create.sh" create' \
   'references/pr-body.md'
 expect_calls "skills/review-pr calls its scripts" "$review_skill" \
-  'scripts/preflight.sh" review-pr origin' 'scripts/pr-data.sh" pr' 'scripts/pr-data.sh" gate' 'scripts/pr-data.sh" issue' 'scripts/pr-data.sh" ci' 'scripts/pr-data.sh" feedback' \
+  'scripts/preflight.sh" review-pr origin' 'scripts/pr-data.sh" pr' 'scripts/pr-data.sh" gate' 'scripts/pr-context-line.jq' 'scripts/pr-data.sh" issue' 'scripts/pr-data.sh" ci' 'scripts/pr-data.sh" feedback' \
   'scripts/pr-refs.sh"' 'scripts/pr-body-parse.jq"'
 
 # every reference that a skill names exists
