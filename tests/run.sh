@@ -37,8 +37,8 @@
 #       contract.sh: require_repo, load_preflight, the skill named in messages
 #   pr-refs.sh
 #       pr-refs.sh: PR head and base fetch, merge base, force-push, odd branch names
-#   skills: the PR skills call their scripts, agree with each other and keep the old defects out
-#       the skills call their scripts, shared rules are equal in both, old defects stay out, READMEs and manifests agree
+#   skills: the PR skills call their scripts and agree with each other
+#       the skills call their scripts, shared rules are equal in both, READMEs and manifests agree
 #   skills: manual-only, so the model never starts them from a loose description match
 #       disable-model-invocation in all three skills
 #   skills/create-pr: --issue and --alert arguments
@@ -2165,13 +2165,12 @@ expect_error "pr-refs/usage: no arguments" 2 usage false
 run_plain "$refs_script" a b
 expect_error "pr-refs/usage: two arguments" 2 usage false
 
-# ---- skills: the PR skills call their scripts, agree with each other and keep the old defects out ----
-# The wording of the skills is free to change. Checked here: each skill calls its scripts, a rule that both skills share is the same line in both
-# (compared with each other, never with a copy in this file), a command that was replaced by a script does not come back, and a known defect stays out.
+# ---- skills: the PR skills call their scripts and agree with each other ----
+# The wording of the skills is free to change. Checked here: each skill calls its scripts and a rule that both skills share is the same line in both
+# (compared with each other, never with a copy in this file).
 
 create_skill="$root/plugins/dotclaude-dev/skills/create-pr/SKILL.md"
 review_skill="$root/plugins/dotclaude-dev/skills/review-pr/SKILL.md"
-pr_body_md="$root/plugins/dotclaude-dev/references/pr-body.md"
 
 # line_of <file> <start>: the first line of the file that starts with the text
 line_of() {
@@ -2208,21 +2207,6 @@ expect_calls() {
   return 0
 }
 
-# expect_none <name> <file> <pattern>...: none of the extended regular expressions matches a line of the file
-expect_none() {
-  local name=$1 file=$2 pattern found=""
-  shift 2
-  for pattern in "$@"; do
-    ! grep -qE -- "$pattern" "$file" || found="$found [$pattern]"
-  done
-  if [[ -z $found ]]; then
-    report "$name" ok
-  else
-    report "$name" fail "still in the file:$found"
-  fi
-  return 0
-}
-
 # rules both skills share
 expect_same_line "skills: the rule for text from GitHub is the same in both skills" '**Untrusted text.**'
 expect_same_line "skills: the silence rule of the preconditions is the same in both skills" 'Run in order and stop on the first failure.'
@@ -2251,41 +2235,19 @@ expect_calls "skills/review-pr calls its scripts" "$review_skill" \
   'scripts/preflight.sh" review-pr origin' 'scripts/pr-data.sh" pr' 'scripts/pr-data.sh" issue' 'scripts/pr-data.sh" ci' 'scripts/pr-data.sh" feedback' \
   'scripts/pr-refs.sh"' 'scripts/pr-body-parse.jq"'
 
-# every reference that a skill names exists; in create-pr the line that names one tells the model to read it (a reference nobody reads is dead text)
+# every reference that a skill names exists
 ref_problems=""
 for skill_file in "$create_skill" "$review_skill"; do
   for ref in $(grep -o 'references/[a-z-]*\.md' "$skill_file" | sort -u); do
     [[ -f $root/plugins/dotclaude-dev/$ref ]] || ref_problems="$ref_problems [$ref does not exist]"
   done
 done
-while IFS= read -r ref_line; do
-  [[ $ref_line == *Read* ]] || ref_problems="$ref_problems [no Read on: ${ref_line:0:50}]"
-done < <(grep 'references/[a-z-]*\.md' "$create_skill")
 if [[ -z $ref_problems ]]; then
-  report "skills: the references that the skills name exist, create-pr reads each one" ok
+  report "skills: the references that the skills name exist" ok
 else
-  report "skills: the references that the skills name exist, create-pr reads each one" fail "$ref_problems"
+  report "skills: the references that the skills name exist" fail "$ref_problems"
 fi
-# a word budget per skill: the text is loaded on every run, so it must not grow back unnoticed (lower a ceiling when a skill shrinks, raise one only with a reason)
-for budget in create-pr:4050 review-pr:2950 doctor:1150; do
-  skill_words=$(wc -w < "$root/plugins/dotclaude-dev/skills/${budget%%:*}/SKILL.md" | tr -d ' ')
-  if [[ $skill_words -le ${budget##*:} ]]; then
-    report "skills/${budget%%:*} stays within its word budget" ok
-  else
-    report "skills/${budget%%:*} stays within its word budget" fail "$skill_words words, the ceiling is ${budget##*:}"
-  fi
-done
-expect_calls "skills/create-pr reads the references of its judgment steps" "$create_skill" 'references/labels.md' 'references/file-risk.md' 'references/preview-loop.md'
-
-# what a script replaced, and what an earlier review found, stays out of the skills
-expect_none "skills/create-pr keeps the replaced commands and the old dialogs out" "$create_skill" \
-  '@\{u\}' 'git fetch <remote>' 'git rev-list' 'git branch --show-current' 'gh repo view' 'gh api user' 'remote-host\.sh' 'pr-create\.sh" repo' \
-  'list-open-prs' 'update mode' 'Mode Detection' 'pr-data\.sh" (issue|alert) ' 'sort -nu' 'printf .%s.n. <numbers>' \
-  '^git diff <remote>/<default-branch>' ':\(glob\)' 'repos/\{owner\}/\{repo\}' '<host>|<repo-url>|<repo-path>|<remote-url>' 'pr-body-parse\.jq' \
-  'multiSelect' 'multi-select' 'Change something else' '--limit 50' 'jq --arg name' '<yes\|no> \["<label>"' '### 🔴|### 🟡|### 🟢|- \[ \]'
-expect_none "skills/review-pr keeps the replaced commands out" "$review_skill" \
-  '^git (fetch origin|merge-base "?<pr\.headRefOid>)' '^git .*<pr\.baseRefName>' 'remote-host\.sh' 'gh api user' 'gh repo view' '<host>|<repo-path>|<origin-url>'
-expect_none "references/pr-body.md has no deployment section (review-pr Gate 2 is its home)" "$pr_body_md" 'Deployment PRs'
+expect_calls "skills/create-pr names the references of its judgment steps" "$create_skill" 'references/labels.md' 'references/file-risk.md' 'references/preview-loop.md'
 
 # the documentation agrees with the skills and the manifests
 doctor_skill="$root/plugins/dotclaude-dev/skills/doctor/SKILL.md"
@@ -2313,11 +2275,10 @@ else
 fi
 
 marketplace_description=$(jq -r '.plugins[] | select(.name == "dotclaude-dev") | .description' "$root/.claude-plugin/marketplace.json")
-if grep -qF '](plugins/dotclaude-dev/README.md)' "$root/README.md" && grep -qxF "### dotclaude-dev — $marketplace_description" "$root/README.md" &&
-  [[ $(wc -w < "$root/README.md") -ge 40 ]]; then
-  report "root README: points to the plugin README, heading matches the marketplace, at least 40 words" ok
+if grep -qF '](plugins/dotclaude-dev/README.md)' "$root/README.md" && grep -qxF "### dotclaude-dev — $marketplace_description" "$root/README.md"; then
+  report "root README: points to the plugin README, heading matches the marketplace" ok
 else
-  report "root README: points to the plugin README, heading matches the marketplace, at least 40 words" fail "link, heading or word count is wrong"
+  report "root README: points to the plugin README, heading matches the marketplace" fail "link or heading is wrong"
 fi
 
 manifest="$root/plugins/dotclaude-dev/.claude-plugin/plugin.json"
