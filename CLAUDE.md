@@ -28,6 +28,7 @@ Skills and Agents and Hooks and ... reusable for Claude Code.
 - GitHub Actions SHAs are manually verified and pinned — do not flag pinned SHAs as outdated without checking first
 - Renovate: `renovate.json` in `.github/` is the repository-specific Renovate entry point, extending the shared `renovate-base.json` (schedule, labels, automerge rules); repo-specific `packageRules` overrides go here when needed
 - pre-commit hook runs `lint-staged` (Prettier + cspell) on `*.json`, `*.md`, `*.yml`; additionally runs `js-yaml` syntax validation on `*.yml`, `*.yaml`
+- Trying the skills from a working copy: start Claude Code with `claude --plugin-dir ./plugins/dotclaude-dev` (not verified). A skill folder that is only symlinked into another project does not get `${CLAUDE_PLUGIN_ROOT}` resolved, so its script calls fail there. For such E2E runs replace the variable by the absolute plugin path in the three `SKILL.md` files, hide it with `git update-index --skip-worktree`, never commit it, and revert it before a branch switch or pull. An installed plugin only gets repository changes with a new version in `plugin.json`.
 
 ### Commands
 
