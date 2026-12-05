@@ -115,13 +115,16 @@ Non-zero exit → print "Warning: the PR context line could not be built." and c
 
 ### Linked issues
 
-`<context.closes.numbers>` is empty → nothing to read, and no warning. Otherwise read every issue into its own file, one command per number (they are independent, so they may run in parallel). The script writes `issue-<issue-number>.json` and prints one line:
+`<context.closes.numbers>` is empty → nothing to read, and no warning. Otherwise write the numbers (digits only, from the parser), separated by commas, to `<pr-dir>/issue-answer.txt` with the Write tool, then read all issues in one call. The script writes `issue-<number>.json` for each issue and prints `{status, items, notFound}`:
 
 ```bash
-bash "${CLAUDE_PLUGIN_ROOT}/scripts/pr-data.sh" issue <issue-number> "<pr-dir>"
+bash "${CLAUDE_PLUGIN_ROOT}/scripts/pr-data.sh" links issue "<pr-dir>"
 ```
 
-Non-zero exit for an issue → print "Warning: " and the `message`, and continue without it. Store the printed lines as `<linked-issues>`, one line per issue. The details stay in `<pr-dir>`.
+- Non-zero exit → print "Warning: " and the `message`, and continue without linked issues.
+- `status` is `invalid` → print "Warning: the linked issue numbers could not be read." and continue.
+- Every number in `notFound` → print "Warning: issue #<number> was not found." and continue. Nothing is asked.
+- Otherwise store `items` as `<linked-issues>`. The details stay in `<pr-dir>`.
 
 ### CI status
 

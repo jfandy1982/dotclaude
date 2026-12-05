@@ -2421,7 +2421,7 @@ expect_calls "skills/create-pr calls its scripts" "$create_skill" \
   'scripts/pr-data.sh" links issue' 'scripts/pr-data.sh" links alert' 'scripts/pr-create.sh" labels' 'scripts/pr-create.sh" check-labels' 'scripts/pr-body-check.sh"' 'scripts/pr-create.sh" create' \
   'references/pr-body.md'
 expect_calls "skills/review-pr calls its scripts" "$review_skill" \
-  'scripts/preflight.sh" review-pr origin' 'scripts/pr-data.sh" pr' 'scripts/pr-data.sh" gate' 'scripts/pr-context-line.jq' 'scripts/review-worktree.sh" resume-line' 'scripts/review-worktree.sh" check-clean' 'scripts/pr-data.sh" issue' 'scripts/pr-data.sh" ci' 'scripts/pr-data.sh" feedback' \
+  'scripts/preflight.sh" review-pr origin' 'scripts/pr-data.sh" pr' 'scripts/pr-data.sh" gate' 'scripts/pr-context-line.jq' 'scripts/review-worktree.sh" resume-line' 'scripts/review-worktree.sh" check-clean' 'scripts/pr-data.sh" ci' 'scripts/pr-data.sh" feedback' \
   'scripts/pr-refs.sh"' 'scripts/pr-body-parse.jq"'
 
 # every reference that a skill names exists
@@ -2437,6 +2437,8 @@ else
   report "skills: the references that the skills name exist" fail "$ref_problems"
 fi
 expect_calls "skills/create-pr names the references of its judgment steps" "$create_skill" 'references/labels.md' 'references/file-risk.md' 'references/preview-loop.md'
+
+expect_calls "skills/review-pr hands the linked issues over through a file" "$review_skill" 'issue-answer.txt' 'scripts/pr-data.sh" links issue'
 
 # the documentation agrees with the skills and the manifests
 doctor_skill="$root/plugins/dotclaude-dev/skills/doctor/SKILL.md"
