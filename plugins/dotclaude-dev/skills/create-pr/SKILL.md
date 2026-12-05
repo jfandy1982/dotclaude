@@ -35,7 +35,7 @@ Anything else (a token that is neither `--issue`, `--alert` nor part of a value,
 
 **Precondition 2 — Preflight**
 
-One script runs every check that needs no judgment, in this order: this is a git repository; the branch has an upstream on a remote, is not behind it and has no commits that are not on it yet (the remote is fetched first); the login on the host of the remote works; the repository behind the remote is readable; the branch is not the default branch; the branch has no open PR (create-pr only creates a PR, so an open one stops the run). Then it creates a temporary folder. What is collected for the PR is saved in that folder, so later steps can read parts of it instead of carrying all of it in the conversation.
+One script runs every check that needs no judgment (git repository, upstream and push state of the branch, login, readable repository, not the default branch, no open PR: create-pr only creates a PR, so an open one stops the run) and creates a temporary folder for what is collected for the PR.
 
 ```bash
 bash "${CLAUDE_PLUGIN_ROOT}/scripts/preflight.sh" create-pr
@@ -45,7 +45,7 @@ Non-zero exit → stop with the `message` of the JSON line the script wrote to s
 
 The script prints one JSON line. Store `branch` as `<branch>`, `remote` as `<remote>`, `defaultBranch` as `<default-branch>` and `prDir` as `<pr-dir>`. Host, repository URL and path, the login and the branch name on the remote stay in `<pr-dir>/preflight.json`, where the scripts read them: do not copy them into later commands. Do not delete the folder.
 
-The folder holds `preflight.json` and later `diff/` (one diff file per changed file), `changed-files.list`, `file-table.json`, `labels.json`, `issue-answer.txt`, `issue-<number>.json`, `alert-answer.txt`, `alert-<number>.json`, `labels.txt`, `title.txt` and `body.txt`. A missing file means that part was not collected. A run reads only files it created itself: every run starts a new folder and fetches everything again.
+The folder holds what the run collects. A missing file means that part was not collected. A run reads only files it created itself: every run starts a new folder and fetches everything again.
 
 Every stored value is reused in later steps; never re-run a command whose result is stored.
 
@@ -62,7 +62,7 @@ git log "<remote>/<default-branch>..HEAD"
 bash "${CLAUDE_PLUGIN_ROOT}/scripts/branch-diff.sh" files "<remote>" "<default-branch>" "<pr-dir>"
 ```
 
-Use `<remote>/<default-branch>` (not local `<default-branch>`) — Precondition 2 already fetched `<remote>`, so the remote-tracking ref is guaranteed current while the local branch may be stale. `git log` uses two dots (commits reachable from `HEAD` not from `<remote>/<default-branch>`); the script diffs against the merge-base, so upstream changes on `<default-branch>` since the branch was cut don't show up as noise.
+Use `<remote>/<default-branch>`, not the local branch: Precondition 2 fetched the remote.
 
 The script prints a JSON table with one entry per changed file and saves it as `<pr-dir>/file-table.json`. Store it as `<file-table>` and do not run the script again.
 
@@ -70,12 +70,9 @@ An empty table (`[]`) → stop:
 
 > "Branch `<branch>` has no changes compared to `<remote>/<default-branch>`. There is nothing to open a PR for."
 
-- Fields: `path`; `renamedFrom` (old path of a renamed file, else `null`); `added` and `removed` (line counts, `null` for a binary file); `generated`; `diff` (path of the file's diff, or `null`).
 - `diff` is set → read that file, one read per file.
 - `diff` is `null` and `generated` is false → a pure rename: only listed, nothing to read.
 - `generated` is true (a lockfile, or marked `linguist-generated` in `.gitattributes`) → numbers only. Run `bash "${CLAUDE_PLUGIN_ROOT}/scripts/branch-diff.sh" file "<remote>" "<default-branch>" "<path>" ["<renamedFrom>"]` only when a step needs the file's content (which package, major bump); pass `renamedFrom` when it is not `null`. Empty output means the path is not part of this PR: re-check the path in `<file-table>`.
-
-Read `<branch>` (from Precondition 2), the commit messages, `<file-table>`, and the diffs together. Later steps (label inference, PR title, body sections, file risk) all reason from this combined context.
 
 **Checklist.** The script reads only the repository root `CLAUDE.md` and asks git which checklist rows match the changed files:
 
@@ -86,10 +83,8 @@ bash "${CLAUDE_PLUGIN_ROOT}/scripts/pr-checklist.sh" "<remote>" "<default-branch
 It prints one JSON line `{state, items}`. Store `state` as `<checklist-state>`:
 
 - `none` (no `CLAUDE.md` in the repository root, or no `### PR merge checklist` heading) → `<pr-checklist>` stays empty. This is the common case: continue silently.
-- `unusable` (heading found, but no table, or the table lacks a `File pattern` or `Checklist item` column) → `<pr-checklist>` stays empty for this run. Add the note "The repository's `CLAUDE.md` has a PR merge checklist heading, but its table could not be read; no checklist section was added." for the Step 6 preview.
+- `unusable` (heading found, but no table, or the table lacks a `File pattern` or `Checklist item` column) → `<pr-checklist>` stays empty for this run. Note "The repository's `CLAUDE.md` has a PR merge checklist heading, but its table could not be read; no checklist section was added."
 - `ok` → store `items` (the matching rows' items, in table order, duplicates collapsed) as `<pr-checklist>`. An empty list is the common case and is not itself a warning.
-
-`unusable` differs from `none` on purpose: writing the heading is a deliberate signal of intent, so a broken table under it is worth mentioning, while simply not having the heading is the common case.
 
 The script's answer is final: do not read `CLAUDE.md` or match patterns yourself.
 
@@ -183,9 +178,7 @@ Read `${CLAUDE_PLUGIN_ROOT}/references/file-risk.md` and `${CLAUDE_PLUGIN_ROOT}/
 
 Classify each file of `<file-table>` as `file-risk.md` says, with the context and the label descriptions fetched in Step 3. Then group the files that belong together and rank the entries within each subsection.
 
-#### Format
-
-Build the draft as the File risk section of `pr-body.md` defines it: one subsection per risk level in the order given there, every entry (a file or a group) with a one-line annotation of up to 10 words, derived from the diff gathered in Step 1. Do not reword or reformat the headings or bullets.
+Write the section as `pr-body.md` defines it, with the annotations derived from the diff of Step 1.
 
 Store the derived sections as `<file-risk>`.
 
@@ -193,9 +186,7 @@ Store the derived sections as `<file-risk>`.
 
 Derive the title from the context.
 
-Determine the dominant conventional commit type and summary by weighing all signals together: the commit messages, the commit prefix counts, what the changed files and the diff actually show, and any type, slug or qualifier in the branch name.
-
-No single signal automatically wins. A single substantial `feat:` commit alongside several trivial `chore:` commits should not lose to `chore:` on count alone, and details from the branch name only add context. Construct `<type>: <summary>`.
+Weigh all signals together to find the dominant conventional commit type and summary: the commit messages and their prefix counts, what the changed files and the diff show, and any type or slug in the branch name. No single signal wins: a substantial `feat:` commit beside several trivial `chore:` commits should not lose on count alone, and the branch name only adds context. Construct `<type>: <summary>`.
 
 No clear dominant type even after weighing all signals → fall back to the `type:` label from `<selected-labels>` (Step 3), mapped back to a commit type with the table of Step 3. If no `type:` label was selected, or the selected label has no row in the table, leave `<title>` empty: an empty `<title>` is the placeholder that needs author input, surfaced as missing in the Step 6 preview. Never write anything else in its place (no `TODO`, no `<type>: <summary>`).
 
@@ -243,7 +234,7 @@ Check that the body can be read by the other skills and names every changed file
 bash "${CLAUDE_PLUGIN_ROOT}/scripts/pr-body-check.sh" "<pr-dir>"
 ```
 
-Expected: `fileRisk.state` is `ok`, `uncovered` is `[]`, `closes.numbers` equals the issue numbers in `<closes>`, and `mergeDanger` is `null` exactly when `<merge-danger>` is empty. Anything else means the body drifted from the contract. Correct it yourself first (add the entries for the `uncovered` files, fix the section), write `<pr-dir>/body.txt` again and run the check again; name the correction in one line when you display the PR URL. If the second check fails too, show the difference in the preview, go back to the loop above, and run no `gh pr create`.
+Expected: `fileRisk.state` is `ok`, `uncovered` is `[]`, `closes.numbers` equals the issue numbers in `<closes>`, and `mergeDanger` is `null` exactly when `<merge-danger>` is empty. Otherwise correct the body yourself (add entries for the `uncovered` files, fix the section), write `<pr-dir>/body.txt` again and check again; name the correction in one line when you display the PR URL. If the second check fails too, show the difference in the preview, go back to the loop above, and run no `gh pr create`.
 
 Write `<selected-labels>`, one name per line, to `<pr-dir>/labels.txt` again if the loop changed them since the check of Step 3 (an empty file when there is none). Then create the PR. Write `yes` for a draft (`<draft-state>` is "Draft") and `no` otherwise. The script reads title, body and labels from the files and prints the PR URL:
 
@@ -251,4 +242,4 @@ Write `<selected-labels>`, one name per line, to `<pr-dir>/labels.txt` again if 
 bash "${CLAUDE_PLUGIN_ROOT}/scripts/pr-create.sh" create "<pr-dir>" <yes|no>
 ```
 
-Display the PR URL. If at least one CodeQL alert was kept, add below it, for each alert: "Still to do in the GitHub UI for alert #<N> (`<url>`): assign yourself to it and link branch `<remote-branch>` under its Development section." Take `<remote-branch>` from `remoteBranch` in `<pr-dir>/preflight.json`: GitHub knows the branch under that name, which can differ from `<branch>`.
+Display the PR URL. For each kept CodeQL alert add below it: "Still to do in the GitHub UI for alert #<N> (`<url>`): assign yourself to it and link branch `<remote-branch>` under its Development section." `<remote-branch>` is `remoteBranch` in `<pr-dir>/preflight.json`: GitHub knows the branch under that name, which can differ from `<branch>`.
