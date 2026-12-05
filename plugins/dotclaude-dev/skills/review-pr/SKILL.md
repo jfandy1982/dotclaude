@@ -36,7 +36,7 @@ Store the value of `--pr` exactly as given as `<pr-arg>`. Do not parse it: the s
 
 **Precondition 2 — Preflight**
 
-One script checks that this is a git repository, cuts the host out of the URL of `origin`, confirms the login on that host, reads the repository behind `origin` and creates a temporary folder. What is collected for the PR is saved in that folder, so later steps can read parts of it with `jq` instead of carrying all of it in the conversation.
+One script checks that this is a git repository, confirms the login on the host of `origin`, reads the repository behind it and creates a temporary folder for everything this run collects.
 
 ```bash
 bash "${CLAUDE_PLUGIN_ROOT}/scripts/preflight.sh" review-pr origin
@@ -46,19 +46,17 @@ Non-zero exit → stop with the `message` of the JSON line the script wrote to s
 
 The script prints one JSON line. Store `prDir` as `<pr-dir>`. Host, repository URL, repository path and the login stay in `<pr-dir>/preflight.json`, where the scripts read them: do not copy them into later commands. Do not delete the folder.
 
-The folder holds `preflight.json`, `pr.json` (the PR with its CI status, comments and reviews), `body.txt` (the PR body), and later steps add `issue-<number>.json` and `feedback.json`. A missing file means that part was not collected. A run reads only files it created itself: every run starts a new folder and fetches everything again, and a resumed review restores the worktree, not the collected data.
+The folder holds `preflight.json`, `pr.json`, `body.txt` and what later steps add (`issue-<number>.json`, `feedback.json`). A missing file means that part was not collected. A run reads only files it created itself: every run starts a new folder and fetches everything again, also for a resumed review.
 
 **Precondition 3 — Fetch the PR and check the gates**
 
-Fetch the PR in one call. The script writes `pr.json` and `body.txt` and prints everything but the bulky fields (body, files, comments, reviews, CI status):
+Fetch the PR in one call. The script writes `pr.json` (every fetched field plus `baseRefOid`, `sameRepo` and `isDeployment`) and `body.txt`, and prints everything but the bulky fields (body, files, comments, reviews, CI status):
 
 ```bash
 bash "${CLAUDE_PLUGIN_ROOT}/scripts/pr-data.sh" pr "<pr-arg>" "<pr-dir>"
 ```
 
-`pr.json` keeps every fetched field and adds the base commit `baseRefOid` and the computed checks `sameRepo` and `isDeployment`, so later steps read them instead of judging the raw values. `headRefOid` is the commit the review is based on; `baseRefOid` is only kept for reference, the merge base comes from the base branch as it is when the workspace is prepared. The body gets its own file, because the body parser reads text, not JSON.
-
-Non-zero exit → stop, as described in Precondition 2, except exit code 2: `<pr-arg>` is neither a PR number nor a PR URL → stop:
+Exit code 2 (`<pr-arg>` is neither a PR number nor a PR URL) → stop:
 
 > "Usage: `/review-pr [--pr <PR number or URL>]`."
 
@@ -95,7 +93,7 @@ Store the printed JSON as `<context>`. `<context.fileRisk.state>` is `missing` �
 
 ## Review Flow
 
-Run these steps in this exact order. All preconditions have passed, so nothing is collected for a skipped or stopped PR.
+Run these steps in this exact order.
 
 ### Step 1 — PR context
 
@@ -141,19 +139,17 @@ Store the printed counts as `<prior-feedback>`.
 
 ### Step 2 — Workspace
 
-Checks out the PR head in a separate worktree, so the reviewers can read the whole repository. The user's own working tree stays untouched. Use the `EnterWorktree` and `ExitWorktree` tools for this: those tools only run when asked for explicitly, and this skill asks for them.
+Checks out the PR head in a separate worktree, so the reviewers can read the whole repository and the user's own working tree stays untouched. Use the `EnterWorktree` and `ExitWorktree` tools; they only run when asked for explicitly, and this skill asks for them.
 
 **2a — Fetch the PR head and find the merge base**
 
-One script fetches the head of the PR, checks that `<pr.headRefOid>` is part of it, fetches the base branch and prints the merge base. It reads the PR number, the commit and the base branch from `<pr-dir>/pr.json` itself, so no text from the PR is put into a command here:
+One script fetches the PR head and the base branch, checks that `<pr.headRefOid>` is part of the head and prints the merge base. It reads its values from `<pr-dir>/pr.json`, so no text from the PR is put into a command:
 
 ```bash
 bash "${CLAUDE_PLUGIN_ROOT}/scripts/pr-refs.sh" "<pr-dir>"
 ```
 
-A PR that was force-pushed since Precondition 3 ends here too.
-
-The review runs on `<pr.headRefOid>`, the commit `<pr>` describes, even if the PR got new commits since Precondition 3. The merge base is taken against the base branch as it is now, which is what GitHub shows for the PR.
+A PR that was force-pushed since Precondition 3 ends here too. The review runs on `<pr.headRefOid>` even if the PR got new commits since; the merge base is taken against the base branch as it is now, as GitHub shows it.
 
 Store `mergeBase` from the printed JSON as `<merge-base>`.
 
@@ -235,8 +231,6 @@ git diff --stat "<merge-base>" "<pr.headRefOid>"
 Non-zero exit → print "Warning: the changed files could not be listed." and continue with Cleanup. Otherwise print the output as its own message, below the heading "Changes of PR `<pr.number>` since `<pr.baseRefName>`:". This is a listing, not a review: add no findings, no verdict and no summary. The review flow does not exist yet.
 
 ### Step 4 — Cleanup
-
-Leaves the worktree. It runs last, and the review flow will be placed between the workspace and this section.
 
 Ask with `AskUserQuestion`: "Remove or keep the worktree `review-pr-<pr.number>`?" Options: Remove (Recommended), Keep. Only the answer Remove removes the worktree; every other answer, including "Other" and a dismissed question, is Keep.
 
