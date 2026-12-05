@@ -24,7 +24,7 @@ A skill moves from "in development" to "stable" when a real end-to-end run has p
 ### Arguments
 
 - `create-pr [--issue <numbers or N/A>] [--alert <numbers or N/A>]` — numbers are comma-separated. Given, they replace the two questions for issue numbers and CodeQL alert numbers.
-- `review-pr [--pr <PR number or URL>] [--scope <review scopes>]` — the scope is a comma-separated list of `pr-review-toolkit` and `plain`. A missing PR is asked for.
+- `review-pr [--pr <PR number or URL>]` — a missing PR is asked for.
 - `doctor` — no arguments.
 
 ## How the skills run

@@ -3,7 +3,7 @@ name: review-pr
 description: Use when preparing the review of an open pull request created via create-pr. Currently only prepares an isolated worktree, collects the PR context and lists the changed files; the review itself is not implemented yet. Does not handle drafts, fork PRs or deployment PRs.
 disable-model-invocation: true
 compatibility: Requires git, gh CLI, jq and internet access to GitHub
-argument-hint: '[--pr number-or-url] [--scope names]'
+argument-hint: '[--pr number-or-url]'
 ---
 
 # review-pr
@@ -26,15 +26,13 @@ Run in order and stop on the first failure. Run the preconditions without announ
 
 **Precondition 1 — Parse arguments**
 
-Both options are optional and may come in any order: `--pr <PR number or URL>` and `--scope <review scopes>`. The value of an option is everything after it up to the next `--` token or the end of the invocation, joined as typed. An option given twice is merged: join its values with a comma.
+The only option is `--pr <PR number or URL>`, and it is optional. Its value is everything after it up to the next `--` token or the end of the invocation, joined as typed. An option given twice is merged: join its values with a comma.
 
-Anything else (a token that is neither `--pr`, `--scope` nor part of a value, an option without a value, or a bare `42`) → stop:
+Anything else (a token that is not `--pr` or part of its value, an option without a value, or a bare `42`) → stop:
 
-> "Usage: `/review-pr [--pr <PR number or URL>] [--scope <review scopes>]`."
+> "Usage: `/review-pr [--pr <PR number or URL>]`."
 
 Store the value of `--pr` exactly as given as `<pr-arg>`. Do not parse it: the script of Precondition 3 accepts a PR number or a PR URL (`http://` or `https://`) and refuses anything else, such as a branch name, `#42` or a flag, before `gh` is called. If `--pr` was not given, ask by plain-text prompt: "PR number or URL to review?" and store the answer as `<pr-arg>`. The PR is never inferred from the current branch.
-
-Store the value of `--scope`, if any, as `<scope-arg>`. It is interpreted later, not here.
 
 **Precondition 2 — Preflight**
 
@@ -62,7 +60,7 @@ bash "${CLAUDE_PLUGIN_ROOT}/scripts/pr-data.sh" pr "<pr-arg>" "<pr-dir>"
 
 Non-zero exit → stop, as described in Precondition 2, except exit code 2: `<pr-arg>` is neither a PR number nor a PR URL → stop:
 
-> "Usage: `/review-pr [--pr <PR number or URL>] [--scope <review scopes>]`."
+> "Usage: `/review-pr [--pr <PR number or URL>]`."
 
 Store the printed JSON as `<pr>`. Reuse `<pr>` and `<pr-dir>` in later steps, do not re-fetch. `<pr.files>` is not in `<pr>`; read it from `<pr-dir>/pr.json` when needed. The body is in `<pr-dir>/body.txt`.
 
@@ -148,32 +146,11 @@ bash "${CLAUDE_PLUGIN_ROOT}/scripts/pr-data.sh" feedback <pr.number> "<pr-dir>"
 
 Non-zero exit → print "Warning: " and the `message`, followed by "Findings are not checked against the existing comments.". The script writes no file then. Otherwise store the printed counts as `<prior-feedback>`. The comments themselves stay in `<pr-dir>/feedback.json`, which can be long.
 
-### Step 2 — Review scope
-
-Decides which reviewers run. It comes after the preconditions, so nobody is asked about a PR that gets skipped, and before the workspace, so no worktree is created for a stopped run.
-
-Known scopes:
-
-| Scope | Reviewer |
-| --- | --- |
-| `pr-review-toolkit` | The agents of the `pr-review-toolkit` plugin (code, silent failures, tests, comments, types), chosen by what the diff contains |
-| `plain` | The main model reviews the diff itself, no agents |
-
-`<scope-arg>` from Precondition 1 is a comma-separated list of these names (`pr-review-toolkit,plain` and `pr-review-toolkit, plain` are the same). Clean it before checking: trim the spaces around every item, ignore upper and lower case, drop empty items and duplicates. A list that is empty after cleaning counts as empty.
-
-- Every name known → use the list as given, no question.
-- A name not in the table → stop:
-  > "Unknown review scope `<name>`. Known scopes: `pr-review-toolkit`, `plain`."
-- Empty → ask with `AskUserQuestion` (multi-select): "Which reviewers should run?" Options: `pr-review-toolkit` (Recommended), `plain`. Use the selected scopes. A free-text answer ("Other") goes through the same cleaning and checks as `<scope-arg>`. Nothing selected, or a dismissed question → stop:
-  > "No review scope selected."
-
-Store the final list as `<scopes>`.
-
-### Step 3 — Workspace
+### Step 2 — Workspace
 
 Checks out the PR head in a separate worktree, so the reviewers can read the whole repository. The user's own working tree stays untouched. Use the `EnterWorktree` and `ExitWorktree` tools for this: those tools only run when asked for explicitly, and this skill asks for them.
 
-**3a — Fetch the PR head and find the merge base**
+**2a — Fetch the PR head and find the merge base**
 
 One script fetches the head of the PR, checks that `<pr.headRefOid>` is part of it, fetches the base branch and prints the merge base. It reads the PR number, the commit and the base branch from `<pr-dir>/pr.json` itself, so no text from the PR is put into a command here:
 
@@ -187,7 +164,7 @@ The review runs on `<pr.headRefOid>`, the commit `<pr>` describes, even if the P
 
 Store `mergeBase` from the printed JSON as `<merge-base>`.
 
-**3b — Enter the worktree**
+**2b — Enter the worktree**
 
 First check whether this PR already has a worktree. The program looks for the worktree `review-pr-<pr.number>` in the worktree list:
 
@@ -202,16 +179,16 @@ Non-zero exit → stop:
 Read the printed JSON:
 
 - `prune` is true → the worktree is registered but its folder is gone. Run `git worktree prune` (non-zero exit → print "Warning: the stale worktree entry could not be pruned." and continue); `<resumed>` is false.
-- `resumed` is true → store `<resumed>` as true. Store `previousHead` as `<previous-head>`, unless it is `null`: that means an earlier run stopped before 3c checked out the PR, so there is no previous review.
+- `resumed` is true → store `<resumed>` as true. Store `previousHead` as `<previous-head>`, unless it is `null`: that means an earlier run stopped before 2c checked out the PR, so there is no previous review.
 - Otherwise `<resumed>` is false.
 
 Call `EnterWorktree` with the name `review-pr-<pr.number>`. The tool resumes an existing worktree of that name, so a new and a resumed worktree use the same call. The tool fails → stop:
 
 > "Could not enter the worktree `review-pr-<pr.number>`. If you are already in a worktree session, exit it first, then re-run `/review-pr`."
 
-From here on the session works inside the worktree. Every stop in 3c calls `ExitWorktree` first, so the session never stays in a half-prepared worktree.
+From here on the session works inside the worktree. Every stop in 2c calls `ExitWorktree` first, so the session never stays in a half-prepared worktree.
 
-**3c — Check out the PR head and confirm**
+**2c — Check out the PR head and confirm**
 
 If `<resumed>` is true, the worktree must be clean first:
 
@@ -262,7 +239,7 @@ The first line is:
 
 If the script printed a line, print it directly below the first line.
 
-### Step 4 — Review (placeholder)
+### Step 3 — Review (placeholder)
 
 Stands in for the review flow, which will replace this section. Run in the worktree:
 
@@ -272,7 +249,7 @@ git diff --stat "<merge-base>" "<pr.headRefOid>"
 
 Non-zero exit → print "Warning: the changed files could not be listed." and continue with Cleanup. Otherwise print the output as its own message, below the heading "Changes of PR `<pr.number>` since `<pr.baseRefName>`:". This is a listing, not a review: add no findings, no verdict and no summary. The review flow does not exist yet.
 
-### Step 5 — Cleanup
+### Step 4 — Cleanup
 
 Leaves the worktree. It runs last, and the review flow will be placed between the workspace and this section.
 

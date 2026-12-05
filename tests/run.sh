@@ -2497,16 +2497,16 @@ create_header=$(awk '/^---$/ { n++; next } n == 1' "$create_skill")
 if printf '%s\n' "$create_header" | grep -qE "^argument-hint: '.*--issue.*--alert.*'$"; then
   report "skills/create-pr has a quoted argument-hint for --issue and --alert" ok
 else
-  report "skills/create-pr has a quoted argument-hint for --issue and --alert" fail "argument-hint missing, not quoted or without both options"
+  report "skills/create-pr has a quoted argument-hint for --issue and --alert" fail "argument-hint missing, not quoted or without --pr"
 fi
 
 review_header=$(awk '/^---$/ { n++; next } n == 1' "$review_skill")
-if printf '%s\n' "$review_header" | grep -qE "^argument-hint: '.*--pr.*--scope.*'$"; then
-  report "skills/review-pr has a quoted argument-hint for --pr and --scope" ok
+if printf '%s\n' "$review_header" | grep -qE "^argument-hint: '.*--pr.*'$"; then
+  report "skills/review-pr has a quoted argument-hint for --pr" ok
 else
-  report "skills/review-pr has a quoted argument-hint for --pr and --scope" fail "argument-hint missing, not quoted or without both options"
+  report "skills/review-pr has a quoted argument-hint for --pr" fail "argument-hint missing, not quoted or without --pr"
 fi
-expect_calls "skills/review-pr states its usage line" "$review_skill" 'Usage: `/review-pr [--pr <PR number or URL>] [--scope <review scopes>]`.'
+expect_calls "skills/review-pr states its usage line" "$review_skill" 'Usage: `/review-pr [--pr <PR number or URL>]`.'
 
 # The number cleaning is done by `pr-data.sh links` (tested above): Steps 2 and 3 hand the answer over through a file, never through a command
 expect_calls "skills/create-pr hands the answers over through files" "$create_skill" 'issue-answer.txt' 'alert-answer.txt'
