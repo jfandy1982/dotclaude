@@ -46,11 +46,11 @@ bash "${CLAUDE_PLUGIN_ROOT}/scripts/preflight.sh" review-pr origin
 
 Non-zero exit → stop with the `message` of the JSON line the script wrote to stderr, unless a step says otherwise. This holds for every script call in this skill. If stderr has no such line, stop with its first line; if stderr is empty too, stop with "`<script>` failed without a message (exit code `<n>`)." In every command, put each placeholder that is not a number in double quotes.
 
-The script prints one JSON line. Store `username` as `<username>`, `repoUrl` as `<repo-url>` (the canonical repository URL, also when `origin` still uses an old name of a renamed repository) and `prDir` as `<pr-dir>`. Host and repository path stay in `<pr-dir>/preflight.json`, where the scripts read them: do not copy them into later commands. Do not delete the folder.
+The script prints one JSON line. Store `prDir` as `<pr-dir>`. Host, repository URL, repository path and the login stay in `<pr-dir>/preflight.json`, where the scripts read them: do not copy them into later commands. Do not delete the folder.
 
 The folder holds `preflight.json`, `pr.json` (the PR with its CI status, comments and reviews), `body.txt` (the PR body), and later steps add `issue-<number>.json` and `feedback.json`. A missing file means that part was not collected. A run reads only files it created itself: every run starts a new folder and fetches everything again, and a resumed review restores the worktree, not the collected data.
 
-**Precondition 3 — Fetch the PR**
+**Precondition 3 — Fetch the PR and check the gates**
 
 Fetch the PR in one call. The script writes `pr.json` and `body.txt` and prints everything but the bulky fields (body, files, comments, reviews, CI status):
 
@@ -79,13 +79,9 @@ Non-zero exit → stop, as described in Precondition 2. Otherwise:
 - `verdict` is `skip` → skip with `message`. This is not an error (a warning that was printed stays).
 - `verdict` is `ok` → continue.
 
-## Content gates
+**Precondition 4 — File risk section**
 
-Checked after all preconditions have passed. They look at the content of the PR, not at the environment, using `<pr>` and `<pr-dir>/body.txt` from Precondition 3.
-
-**Gate 3 — File risk section**
-
-Reads the sections `create-pr` writes into the PR body. The script knows the format, so do not read `${CLAUDE_PLUGIN_ROOT}/references/pr-body.md` for this.
+Looks at the content of the PR, using `<pr>` and `<pr-dir>/body.txt` from Precondition 3. Reads the sections `create-pr` writes into the PR body. The script knows the format, so do not read `${CLAUDE_PLUGIN_ROOT}/references/pr-body.md` for this.
 
 ```bash
 jq -Rs -f "${CLAUDE_PLUGIN_ROOT}/scripts/pr-body-parse.jq" "<pr-dir>/body.txt"
@@ -99,11 +95,15 @@ Store the printed JSON as `<context>`. `<context.fileRisk.state>` is `missing` �
 
 > "PR `<pr.number>` has no `## File risk` section. review-pr only works on PRs created via `/create-pr` — open the PR through that skill, or add the section manually, then retry."
 
-## PR context
+## Review Flow
 
-Collects what the reviewers need to know about the PR. It runs after the content gates, so nothing is collected for a skipped or stopped PR. Nothing in this section stops the skill: whatever is missing or cannot be read is a warning. The body sections below print a summary; linked issues, CI status and prior feedback are only collected, so they print nothing unless a warning applies.
+Run these steps in this exact order. All preconditions have passed, so nothing is collected for a skipped or stopped PR.
 
-### Body sections
+### Step 1 — PR context
+
+Collects what the reviewers need to know about the PR. Nothing in this section stops the skill: whatever is missing or cannot be read is a warning. The body sections below print a summary; linked issues, CI status and prior feedback are only collected, so they print nothing unless a warning applies.
+
+#### Body sections
 
 Prints the summary of the PR body. The parser runs again on purpose: its JSON comes from GitHub text and never goes into a command.
 
@@ -113,7 +113,7 @@ jq -Rs -f "${CLAUDE_PLUGIN_ROOT}/scripts/pr-body-parse.jq" "<pr-dir>/body.txt" |
 
 Non-zero exit → print "Warning: the PR context line could not be built." and continue. Otherwise print `line` as its own message and each entry of `warnings` as its own line.
 
-### Linked issues
+#### Linked issues
 
 `<context.closes.numbers>` is empty → nothing to read, and no warning. Otherwise write the numbers (digits only, from the parser), separated by commas, to `<pr-dir>/issue-answer.txt` with the Write tool, then read all issues in one call. The script writes `issue-<number>.json` for each issue and prints `{status, items, notFound}`:
 
@@ -126,7 +126,7 @@ bash "${CLAUDE_PLUGIN_ROOT}/scripts/pr-data.sh" links issue "<pr-dir>"
 - Every number in `notFound` → print "Warning: issue #<number> was not found." and continue. Nothing is asked.
 - Otherwise store `items` as `<linked-issues>`. The details stay in `<pr-dir>`.
 
-### CI status
+#### CI status
 
 The status was fetched with the PR; the script reads it from `pr.json`:
 
@@ -136,7 +136,7 @@ bash "${CLAUDE_PLUGIN_ROOT}/scripts/pr-data.sh" ci "<pr-dir>"
 
 Non-zero exit → print "Warning: " and the `message`, and leave `<ci-status>` unset. Otherwise store the printed JSON as `<ci-status>`. A PR without any check is normal: nothing passed, failed or pending. Do not wait for pending checks.
 
-### Prior feedback
+#### Prior feedback
 
 Everything already said on the PR, by anyone: comments, review summaries and inline comments on the diff.
 
@@ -148,9 +148,9 @@ bash "${CLAUDE_PLUGIN_ROOT}/scripts/pr-data.sh" feedback <pr.number> "<pr-dir>"
 
 Non-zero exit → print "Warning: " and the `message`, followed by "Findings are not checked against the existing comments.". The script writes no file then. Otherwise store the printed counts as `<prior-feedback>`. The comments themselves stay in `<pr-dir>/feedback.json`, which can be long.
 
-## Review scope
+### Step 2 — Review scope
 
-Decides which reviewers run. It comes after the content gates, so nobody is asked about a PR that gets skipped, and before the workspace, so no worktree is created for a stopped run.
+Decides which reviewers run. It comes after the preconditions, so nobody is asked about a PR that gets skipped, and before the workspace, so no worktree is created for a stopped run.
 
 Known scopes:
 
@@ -169,11 +169,11 @@ Known scopes:
 
 Store the final list as `<scopes>`.
 
-## Workspace
+### Step 3 — Workspace
 
 Checks out the PR head in a separate worktree, so the reviewers can read the whole repository. The user's own working tree stays untouched. Use the `EnterWorktree` and `ExitWorktree` tools for this: those tools only run when asked for explicitly, and this skill asks for them.
 
-**Step 1 — Fetch the PR head and find the merge base**
+**3a — Fetch the PR head and find the merge base**
 
 One script fetches the head of the PR, checks that `<pr.headRefOid>` is part of it, fetches the base branch and prints the merge base. It reads the PR number, the commit and the base branch from `<pr-dir>/pr.json` itself, so no text from the PR is put into a command here:
 
@@ -187,7 +187,7 @@ The review runs on `<pr.headRefOid>`, the commit `<pr>` describes, even if the P
 
 Store `mergeBase` from the printed JSON as `<merge-base>`.
 
-**Step 2 — Enter the worktree**
+**3b — Enter the worktree**
 
 First check whether this PR already has a worktree. The program looks for the worktree `review-pr-<pr.number>` in the worktree list:
 
@@ -202,16 +202,16 @@ Non-zero exit → stop:
 Read the printed JSON:
 
 - `prune` is true → the worktree is registered but its folder is gone. Run `git worktree prune` (non-zero exit → print "Warning: the stale worktree entry could not be pruned." and continue); `<resumed>` is false.
-- `resumed` is true → store `<resumed>` as true. Store `previousHead` as `<previous-head>`, unless it is `null`: that means an earlier run stopped before Step 3 checked out the PR, so there is no previous review.
+- `resumed` is true → store `<resumed>` as true. Store `previousHead` as `<previous-head>`, unless it is `null`: that means an earlier run stopped before 3c checked out the PR, so there is no previous review.
 - Otherwise `<resumed>` is false.
 
 Call `EnterWorktree` with the name `review-pr-<pr.number>`. The tool resumes an existing worktree of that name, so a new and a resumed worktree use the same call. The tool fails → stop:
 
 > "Could not enter the worktree `review-pr-<pr.number>`. If you are already in a worktree session, exit it first, then re-run `/review-pr`."
 
-From here on the session works inside the worktree. Every stop in Step 3 calls `ExitWorktree` first, so the session never stays in a half-prepared worktree.
+From here on the session works inside the worktree. Every stop in 3c calls `ExitWorktree` first, so the session never stays in a half-prepared worktree.
 
-**Step 3 — Check out the PR head and confirm**
+**3c — Check out the PR head and confirm**
 
 If `<resumed>` is true, the worktree must be clean first:
 
@@ -262,7 +262,7 @@ The first line is:
 
 If the script printed a line, print it directly below the first line.
 
-## Review (placeholder)
+### Step 4 — Review (placeholder)
 
 Stands in for the review flow, which will replace this section. Run in the worktree:
 
@@ -272,7 +272,7 @@ git diff --stat "<merge-base>" "<pr.headRefOid>"
 
 Non-zero exit → print "Warning: the changed files could not be listed." and continue with Cleanup. Otherwise print the output as its own message, below the heading "Changes of PR `<pr.number>` since `<pr.baseRefName>`:". This is a listing, not a review: add no findings, no verdict and no summary. The review flow does not exist yet.
 
-## Cleanup
+### Step 5 — Cleanup
 
 Leaves the worktree. It runs last, and the review flow will be placed between the workspace and this section.
 
