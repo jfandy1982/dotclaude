@@ -54,5 +54,5 @@ The scripts were tested with git 2.43.0, jq 1.7, gh 2.45.0 and bash 5.2. They ar
 ## Known limitations
 
 - **create-pr:** it only creates a PR. When the branch already has an open PR, it stops. It always targets the default branch (no stacked branches or base option), and a PR from a fork would target the fork itself.
-- **review-pr:** it does not review PRs from forks, drafts and deployment PRs (`type: deployment`). It only prepares the worktree and the context and lists the changed files.
+- **review-pr:** it does not review PRs from forks, drafts and deployment PRs (`type: deployment`).
 - **Updates:** a change in the repository reaches an installed plugin only with a new version (the version in `plugin.json`). The installed copy of 0.5.0 holds no scripts, so `claude --plugin-dir` is the way to try newer text.
