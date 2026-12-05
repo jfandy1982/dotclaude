@@ -54,5 +54,6 @@ The scripts were tested with git 2.43.0, jq 1.7, gh 2.45.0 and bash 5.2. They ar
 ## Known limitations
 
 - **create-pr:** it only creates a PR. When the branch already has an open PR, it stops. It always targets the default branch (no stacked branches or base option), and a PR from a fork would target the fork itself.
+- **Host with a port:** a custom port in an https remote URL (GitHub Enterprise on `https://host:8443`) is not supported: the port is dropped from the host.
 - **review-pr:** it does not review PRs from forks, drafts, closed or merged PRs, deployment PRs (`type: deployment`) and PRs of another repository than `origin`.
 - **Updates:** a change in the repository reaches an installed plugin only with a new version (the version in `plugin.json`). Until then, `claude --plugin-dir` is the way to try newer text.

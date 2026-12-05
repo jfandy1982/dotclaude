@@ -3,6 +3,8 @@
 # Portable to bash 3.2 and BSD tools (macOS): no GNU-only options.
 
 set -u
+# the tests must not depend on the git configuration of the machine (commit signing, templates, hooks)
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 parser="$root/plugins/dotclaude-dev/scripts/pr-body-parse.jq"
