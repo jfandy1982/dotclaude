@@ -27,7 +27,7 @@ Run in order and stop on the first failure. Run the preconditions without announ
 
 Both options are optional and may come in any order: `--issue <numbers>` and `--alert <numbers>`. The value of an option is everything after it up to the next `--` token or the end of the invocation, joined as typed (`--issue 38, 42` and `--issue 38,42` are the same). An option given twice is merged: join its values with a comma.
 
-Store the value of `--issue` as `<issue-arg>` and the value of `--alert` as `<alert-arg>`; an option that was not given leaves its variable unset. Do not interpret the values here: Steps 2 and 3 check them like a typed answer.
+Store the value of `--issue` as `<issue-arg>` and the value of `--alert` as `<alert-arg>`; an option that was not given leaves its variable unset. Do not interpret the values here: Step 2 checks them like a typed answer.
 
 Anything else (a token that is neither `--issue`, `--alert` nor part of a value, or an option without a value) → stop:
 
@@ -51,9 +51,9 @@ Every stored value is reused in later steps; never re-run a command whose result
 
 ## Create Flow
 
-Run these steps in this exact order. Inference in Steps 4–7 (labels, file risk, title, body) runs silently — no `AskUserQuestion` stops until the Step 7 combined preview loop. Missing or invalid results are not fixed inline; they are surfaced and corrected in that loop.
+Run these steps in this exact order. Inference in Steps 3–6 (labels, file risk, title, body) runs silently — no `AskUserQuestion` stops until the Step 6 combined preview loop. Missing or invalid results are not fixed inline; they are surfaced and corrected in that loop.
 
-**Answers to dialogs.** Offer exactly the options named in each question. An answer that is none of them, such as "Other" with free text or a dismissed dialog, is never a choice and never guesses a number from free text. For a question about one number the safe default is "Drop it": a dropped number can be added again in the loop, a wrongly kept one would end up in the PR. Every other dialog asks the same question again, except the three follow-up dialogs of Step 7: there such an answer goes back to the main question and changes nothing.
+**Answers to dialogs.** Offer exactly the options named in each question. An answer that is none of them, such as "Other" with free text or a dismissed dialog, is never a choice and never guesses a number from free text. For a question about one number the safe default is "Drop it": a dropped number can be added again in the loop, a wrongly kept one would end up in the PR. Every other dialog asks the same question again, except the three follow-up dialogs of Step 6: there such an answer goes back to the main question and changes nothing.
 
 ### Step 1 — Gather branch context
 
@@ -86,54 +86,48 @@ bash "${CLAUDE_PLUGIN_ROOT}/scripts/pr-checklist.sh" "<remote>" "<default-branch
 It prints one JSON line `{state, items}`. Store `state` as `<checklist-state>`:
 
 - `none` (no `CLAUDE.md` in the repository root, or no `### PR merge checklist` heading) → `<pr-checklist>` stays empty. This is the common case: continue silently.
-- `unusable` (heading found, but no table, or the table lacks a `File pattern` or `Checklist item` column) → `<pr-checklist>` stays empty for this run. Add the note "The repository's `CLAUDE.md` has a PR merge checklist heading, but its table could not be read; no checklist section was added." for the Step 7 preview.
+- `unusable` (heading found, but no table, or the table lacks a `File pattern` or `Checklist item` column) → `<pr-checklist>` stays empty for this run. Add the note "The repository's `CLAUDE.md` has a PR merge checklist heading, but its table could not be read; no checklist section was added." for the Step 6 preview.
 - `ok` → store `items` (the matching rows' items, in table order, duplicates collapsed) as `<pr-checklist>`. An empty list is the common case and is not itself a warning.
 
 `unusable` differs from `none` on purpose: writing the heading is a deliberate signal of intent, so a broken table under it is worth mentioning, while simply not having the heading is the common case.
 
 The script's answer is final: do not read `CLAUDE.md` or match patterns yourself.
 
-### Step 2 — Issue linking
+### Step 2 — Linked issues and CodeQL alerts
 
-If `<issue-arg>` is set, it is the author's answer: do not ask. Otherwise ask the author by plain text prompt: "Issue number(s) this PR closes? (comma-separated, e.g. 38, 42 — or N/A) Issues must be in this repository."
+Run the procedure below twice, first for issues, then for CodeQL alerts. What differs between the two:
 
-Write the answer exactly as given to `<pr-dir>/issue-answer.txt` with the Write tool (it never goes into a command: it can hold quotes and backticks). Then run:
+|  | Issues | CodeQL alerts |
+| --- | --- | --- |
+| Argument | `<issue-arg>` | `<alert-arg>` |
+| Question | "Issue number(s) this PR closes? (comma-separated, e.g. 38, 42 — or N/A) Issues must be in this repository." | "CodeQL alert number(s) this PR fixes? (comma-separated, e.g. 3, 5 — or N/A) Alerts must be in this repository." |
+| Answer file | `<pr-dir>/issue-answer.txt` | `<pr-dir>/alert-answer.txt` |
+| Command | `bash "${CLAUDE_PLUGIN_ROOT}/scripts/pr-data.sh" links issue "<pr-dir>"` | `bash "${CLAUDE_PLUGIN_ROOT}/scripts/pr-data.sh" links alert "<pr-dir>"` |
+| Item title | the issue title | the rule id |
+| Not found | "Issue #N was not found. Correct the number or drop it?" | "Alert #N was not found. Correct the number or drop it?" (the alert may not exist, code scanning may be off, or you may lack access) |
+| Not open | `open` false: "Issue #N is already closed — still include?" | `open` false: "Alert #N is already <state> — still include?" (`fixed` or `dismissed`) |
+| Confirmation | "Confirm linked issues:", options "Use these issues" (Recommended) and "Edit" | "Confirm linked CodeQL alerts:", options "Use these alerts" (Recommended) and "Edit" |
+| Result | `<closes>` (one `Closes #N` line per kept issue) and `<issue-context>`: title, full body and labels of every kept issue, read from `<pr-dir>/issue-<N>.json` once | `<codeql-context>`: `state`, `url`, `ruleId`, `ruleDescription`, `severity`, `message` and `path` of every kept alert, read from `<pr-dir>/alert-<N>.json` once; nothing becomes `<closes>` |
 
-```bash
-bash "${CLAUDE_PLUGIN_ROOT}/scripts/pr-data.sh" links issue "<pr-dir>"
-```
+If the argument is set, it is the author's answer: do not ask. Otherwise ask the author by plain text prompt with the question of the table.
+
+Write the answer exactly as given to the answer file with the Write tool (it never goes into a command: it can hold quotes and backticks). Then run the command of the table.
 
 It prints one JSON line `{status, items, notFound}`: each item is `{number, state, title, open}`, `notFound` lists the numbers GitHub does not have.
 
-- `status` is `invalid` → ask again by plain text prompt (also when the answer came from `<issue-arg>`), write the new answer to the same file and run the command again.
-- `status` is `none`, or every number was dropped below (an empty list counts like `none`) → there is nothing to confirm: continue with `<closes>` and `<issue-context>` empty.
-- Each number in `notFound` → ask with `AskUserQuestion` ("Issue #N was not found. Correct the number or drop it?") with options "Correct the number" (ask for the new number by plain text prompt, write it as the answer, run the command again and take its items) / "Drop it" (remove it from the list). Not a hard block.
-- Each item with `open` false → ask with `AskUserQuestion` ("Issue #N is already closed — still include?") with options "Include anyway" / "Drop it". Not a hard block.
+- `status` is `invalid` → ask again by plain text prompt (also when the answer came from the argument), write the new answer to the same file and run the command again.
+- `status` is `none`, or every number was dropped below (an empty list counts like `none`) → there is nothing to confirm: the results stay empty.
+- Each number in `notFound` → ask with `AskUserQuestion` with the not-found question and the options "Correct the number" (ask for the new number by plain text prompt, write it as the answer, run the command again and take its items) / "Drop it" (remove it from the list). Not a hard block.
+- Each item with `open` false → ask with `AskUserQuestion` with the not-open question and the options "Include anyway" / "Drop it". Not a hard block.
 - Every other item is kept.
 
-Then ask with `AskUserQuestion` "Confirm linked issues:" with the options "Use these issues" (Recommended; preview: each kept issue number with its title) and "Edit" (the author gives the new list by plain text prompt; write it as the answer, run the command again, apply the checks above to the result, then ask again).
+Then ask with `AskUserQuestion` the confirmation question, with the preview of the "Use" option listing each kept number with its item title. "Edit": the author gives the new list by plain text prompt; write it as the answer, run the command again, apply the checks above to the result, then ask again.
 
-Store `<closes>` as one `Closes #N` line per kept issue. Read `<pr-dir>/issue-<N>.json` of every kept issue once and keep its title, full body and labels as `<issue-context>`: later steps use it as extra signal, and Step 7 summarizes the body for the Why section.
+Later steps use `<issue-context>` and `<codeql-context>` as extra signal; Step 6 summarizes the issue body for the Why section. `<codeql-context>` is commonly empty, which is not a warning.
 
-### Step 3 — CodeQL alert linking
+GitHub links a fixing branch to an alert by itself once a scan of that branch clears it, and `gh` cannot set it, so there is no PR body section for alerts. The assignee and the Development-section link of an alert are GitHub UI-only: keep the `url` of every kept alert for the final message of Step 7. This does not stop the flow.
 
-Same procedure as Step 2, with these differences:
-
-- `<alert-arg>` instead of `<issue-arg>`. The plain text prompt is "CodeQL alert number(s) this PR fixes? (comma-separated, e.g. 3, 5 — or N/A) Alerts must be in this repository."
-- The answer goes to `<pr-dir>/alert-answer.txt`, the files are `alert-<N>.json`, and the title of an item is the rule id of the alert:
-
-  ```bash
-  bash "${CLAUDE_PLUGIN_ROOT}/scripts/pr-data.sh" links alert "<pr-dir>"
-  ```
-
-- Not found: the question is "Alert #N was not found. Correct the number or drop it?" The alert may not exist, code scanning may be off, or you may lack access.
-- An alert is open only in the state `open`. For an item with `open` false the question is "Alert #N is already <state> — still include?" (`fixed` or `dismissed`).
-- The confirmation is "Confirm linked CodeQL alerts:" with the options "Use these alerts" (Recommended) and "Edit"; the preview lists each alert number with its rule id.
-- Nothing becomes `<closes>`. Read `<pr-dir>/alert-<N>.json` of every kept alert once and keep its `state`, `url`, `ruleId`, `ruleDescription`, `severity`, `message` and `path` as `<codeql-context>` (commonly empty, not a warning); later steps use it as extra signal.
-
-GitHub links a fixing branch to an alert by itself once a scan of that branch clears it, and `gh` cannot set it, so there is no PR body section for alerts. The assignee and the Development-section link of an alert are GitHub UI-only: keep the `url` of every kept alert for the final message of Step 8. This does not stop the flow.
-
-### Step 4 — Label selection
+### Step 3 — Label selection
 
 Read `${CLAUDE_PLUGIN_ROOT}/references/labels.md` once now: it says how to infer the `type:` and `aspect:` label.
 
@@ -141,18 +135,18 @@ Read `${CLAUDE_PLUGIN_ROOT}/references/labels.md` once now: it says how to infer
 bash "${CLAUDE_PLUGIN_ROOT}/scripts/pr-create.sh" labels "<pr-dir>"
 ```
 
-The script writes the labels that may be chosen to `<pr-dir>/labels.json` and prints `{mode, labels}` with name and description of each of them. Store the printed `labels` — reuse in Step 5 (file risk).
+The script writes the labels that may be chosen to `<pr-dir>/labels.json` and prints `{mode, labels}` with name and description of each of them. Store the printed `labels` — reuse in Step 4 (file risk).
 
 **Taxonomy detection** is done by the script:
 
 - `mode` is `taxonomy` → the printed labels are the ones with `type:` or `aspect:` prefix; use only those. Suppress all other labels (`priority:`, `status:`, community labels).
 - `mode` is `fallback` → no `type:`/`aspect:` labels exist; the printed labels are all repo labels. The enforcement rules below do not apply — suggest the most appropriate label from what is available, no minimum-selection required.
 
-**Inference:** infer the suggested `type:` and `aspect:` label as `labels.md` says, from the branch context of Step 1, `<issue-context>` from Step 2, `<codeql-context>` from Step 3 and the label descriptions the script printed. Map a commit type to a label with the table below.
+**Inference:** infer the suggested `type:` and `aspect:` label as `labels.md` says, from the branch context of Step 1, `<issue-context>` and `<codeql-context>` from Step 2 and the label descriptions the script printed. Map a commit type to a label with the table below.
 
 #### Commit type and label
 
-One table, used in both directions: Step 4 maps a commit type to a label, Step 6 maps a label back to a commit type.
+One table, used in both directions: Step 3 maps a commit type to a label, Step 5 maps a label back to a commit type.
 
 | Commit type | Label |
 | --- | --- |
@@ -171,28 +165,28 @@ One table, used in both directions: Step 4 maps a commit type to a label, Step 6
 
 #### Verification
 
-Whenever a label is set or changed (initial inference, or a correction made in the Step 7 loop), check the whole selection against `<pr-dir>/labels.json` (the labels the script printed, so in taxonomy mode only `type:` and `aspect:` labels). A label name is text from GitHub, so it never goes into a command: write `<selected-labels>`, one name per line, to `<pr-dir>/labels.txt` with the Write tool (an empty file when there is none), then run:
+Whenever a label is set or changed (initial inference, or a correction made in the Step 6 loop), check the whole selection against `<pr-dir>/labels.json` (the labels the script printed, so in taxonomy mode only `type:` and `aspect:` labels). A label name is text from GitHub, so it never goes into a command: write `<selected-labels>`, one name per line, to `<pr-dir>/labels.txt` with the Write tool (an empty file when there is none), then run:
 
 ```bash
 bash "${CLAUDE_PLUGIN_ROOT}/scripts/pr-create.sh" check-labels "<pr-dir>"
 ```
 
-It prints `{unknown: [...]}`. For every name in `unknown`, do not ask: leave it out of `<selected-labels>`, keep the note "Label `<name>` does not exist, dropped." for the Step 7 preview and write `labels.txt` again. Never create a PR with a name that is not in `labels.json`; `pr-create.sh create` refuses it.
+It prints `{unknown: [...]}`. For every name in `unknown`, do not ask: leave it out of `<selected-labels>`, keep the note "Label `<name>` does not exist, dropped." for the Step 6 preview and write `labels.txt` again. Never create a PR with a name that is not in `labels.json`; `pr-create.sh create` refuses it.
 
 **Enforcement** (`taxonomy` mode only):
 
-- If no `type:` label was selected, keep the note "No `type:` label selected." for the Step 7 preview. This does not block — labels can be adjusted on the PR afterward.
-- `type: deployment` cannot be combined with any other `type:` label. If both are selected, keep the selection and the note "Conflict: `type: deployment` cannot be combined with `<other label>`." for the Step 7 preview. This blocks Step 8 until the author has resolved it in the loop.
+- If no `type:` label was selected, keep the note "No `type:` label selected." for the Step 6 preview. This does not block — labels can be adjusted on the PR afterward.
+- `type: deployment` cannot be combined with any other `type:` label. If both are selected, keep the selection and the note "Conflict: `type: deployment` cannot be combined with `<other label>`." for the Step 6 preview. This blocks Step 7 until the author has resolved it in the loop.
 
-Steps 4 to 6 ask nothing: every note is shown in the Step 7 preview and corrected there.
+Steps 3 to 5 ask nothing: every note is shown in the Step 6 preview and corrected there.
 
 Store the final label set as `<selected-labels>`.
 
-### Step 5 — File risk
+### Step 4 — File risk
 
-Read `${CLAUDE_PLUGIN_ROOT}/references/file-risk.md` and `${CLAUDE_PLUGIN_ROOT}/references/pr-body.md` once now. The first says how to classify, group and rank the files, the second defines the format of every section of the body. Step 7 reuses the second; do not read either again.
+Read `${CLAUDE_PLUGIN_ROOT}/references/file-risk.md` and `${CLAUDE_PLUGIN_ROOT}/references/pr-body.md` once now. The first says how to classify, group and rank the files, the second defines the format of every section of the body. Step 6 reuses the second; do not read either again.
 
-Classify each file of `<file-table>` as `file-risk.md` says, with `<issue-context>` from Step 2, `<codeql-context>` from Step 3 and the label descriptions fetched in Step 4. Then group the files that belong together and rank the entries within each subsection.
+Classify each file of `<file-table>` as `file-risk.md` says, with `<issue-context>` and `<codeql-context>` from Step 2 and the label descriptions fetched in Step 3. Then group the files that belong together and rank the entries within each subsection.
 
 #### Format
 
@@ -200,32 +194,32 @@ Build the draft as the File risk section of `pr-body.md` defines it: one subsect
 
 Store the derived sections as `<file-risk>`.
 
-### Step 6 — PR title
+### Step 5 — PR title
 
-Derive the title from the branch context gathered in Step 1 (commit messages, branch name, changed files, diff), `<issue-context>` from Step 2, and `<codeql-context>` from Step 3.
+Derive the title from the branch context gathered in Step 1 (commit messages, branch name, changed files, diff), `<issue-context>` and `<codeql-context>` from Step 2.
 
 Determine the dominant conventional commit type and summary by weighing all signals together: the commit messages, the commit prefix counts, what the changed files and the diff actually show, and any type, slug or qualifier in the branch name.
 
 No single signal automatically wins. A single substantial `feat:` commit alongside several trivial `chore:` commits should not lose to `chore:` on count alone, and details from the branch name only add context. Construct `<type>: <summary>`.
 
-No clear dominant type even after weighing all signals → fall back to the `type:` label from `<selected-labels>` (Step 4), mapped back to a commit type with the table of Step 4. If no `type:` label was selected, or the selected label has no row in the table, leave `<title>` empty: an empty `<title>` is the placeholder that needs author input, surfaced as missing in the Step 7 preview. Never write anything else in its place (no `TODO`, no `<type>: <summary>`).
+No clear dominant type even after weighing all signals → fall back to the `type:` label from `<selected-labels>` (Step 3), mapped back to a commit type with the table of Step 3. If no `type:` label was selected, or the selected label has no row in the table, leave `<title>` empty: an empty `<title>` is the placeholder that needs author input, surfaced as missing in the Step 6 preview. Never write anything else in its place (no `TODO`, no `<type>: <summary>`).
 
-Format validation against conventional commit format (`<type>(<optional scope>): <description>`) happens in the Step 7 preview, not here.
+Format validation against conventional commit format (`<type>(<optional scope>): <description>`) happens in the Step 6 preview, not here.
 
 Store the derived title as `<title>`.
 
-### Step 7 — PR description (body)
+### Step 6 — PR description (body)
 
-Derive a combined "What" and "Why" from the branch context gathered in Step 1 (commit messages, branch name, changed files, diff), `<issue-context>` from Step 2, and `<codeql-context>` from Step 3:
+Derive a combined "What" and "Why" from the branch context gathered in Step 1 (commit messages, branch name, changed files, diff), `<issue-context>` and `<codeql-context>` from Step 2:
 
 - **What** — derived from the diff content and the commit messages together, not just the commit messages alone.
-- **Why** — if issue(s) were linked in Step 2, derive Why primarily from the fetched issue body/bodies in `<issue-context>`. If CodeQL alert(s) were linked in Step 3 and no issue provides a motivation, derive Why from the alert's `ruleDescription`/`message` instead. Otherwise, derive from commit messages (e.g. references to a bug, a goal stated in a commit body).
+- **Why** — if issue(s) were linked in Step 2, derive Why primarily from the fetched issue body/bodies in `<issue-context>`. If CodeQL alert(s) were linked in Step 2 and no issue provides a motivation, derive Why from the alert's `ruleDescription`/`message` instead. Otherwise, derive from commit messages (e.g. references to a bug, a goal stated in a commit body).
 
 Write both as `pr-body.md` describes.
 
-Also decide `<merge-danger>` from the same context and `<file-risk>` from Step 5. The default is **two-way**: reverting the PR undoes the change. Only call it **one-way** when the change is destructive or cannot be undone by reverting the PR — data loss, a schema change old code can't read, a removed or changed public API or contract, or external side effects once deployed. If Step 5 put a migration, deletion, or public-contract file in Critical, check the one-way criteria above against that file before settling on two-way. Two-way → `<merge-danger>` stays empty. One-way → `<merge-danger>` is the justification, written as `pr-body.md` describes.
+Also decide `<merge-danger>` from the same context and `<file-risk>` from Step 4. The default is **two-way**: reverting the PR undoes the change. Only call it **one-way** when the change is destructive or cannot be undone by reverting the PR — data loss, a schema change old code can't read, a removed or changed public API or contract, or external side effects once deployed. If Step 4 put a migration, deletion, or public-contract file in Critical, check the one-way criteria above against that file before settling on two-way. Two-way → `<merge-danger>` stays empty. One-way → `<merge-danger>` is the justification, written as `pr-body.md` describes.
 
-Assemble `<body>` from the sections in `pr-body.md`, in the order given there: What and Why from above, `<file-risk>` from Step 5, then Merge danger from `<merge-danger>`, Closes from `<closes>` and PR checklist from `<pr-checklist>`, each of the last three omitted when its value is empty. Follow the skeleton there exactly.
+Assemble `<body>` from the sections in `pr-body.md`, in the order given there: What and Why from above, `<file-risk>` from Step 4, then Merge danger from `<merge-danger>`, Closes from `<closes>` and PR checklist from `<pr-checklist>`, each of the last three omitted when its value is empty. Follow the skeleton there exactly.
 
 Default `<draft-state>` to "Ready for review". It has exactly two values, "Draft" and "Ready for review".
 
@@ -233,14 +227,14 @@ Default `<draft-state>` to "Ready for review". It has exactly two values, "Draft
 
 Read `${CLAUDE_PLUGIN_ROOT}/references/preview-loop.md` once now: it defines the three follow-up dialogs and how to apply a correction.
 
-Render `<title>`, `<selected-labels>`, the full `<body>` (What/Why + File risk + Merge danger + Closes + PR checklist), and `<draft-state>` together as one combined preview. If `<title>` is empty (show it as "(missing, needs your input)") or fails conventional commit format, or if no `type:` label was inferred, call this out explicitly in the preview rather than silently presenting it as final. Show the notes kept in Step 4 as well (a dropped label, a missing `type:` label, a `type: deployment` conflict, a linked issue's label that the diff contradicts). After every correction in the loop, check the notes again and show only those that still apply. If `<merge-danger>` is empty, add the one-line note "Merge danger: two-way (section omitted)" to the preview so the author can tell it was considered — preview only, never part of `<body>`. If `<checklist-state>` is `unusable`, show the note kept in Step 1 as well — informational only, it doesn't block "Looks good, create it."
+Render `<title>`, `<selected-labels>`, the full `<body>` (What/Why + File risk + Merge danger + Closes + PR checklist), and `<draft-state>` together as one combined preview. If `<title>` is empty (show it as "(missing, needs your input)") or fails conventional commit format, or if no `type:` label was inferred, call this out explicitly in the preview rather than silently presenting it as final. Show the notes kept in Step 3 as well (a dropped label, a missing `type:` label, a `type: deployment` conflict, a linked issue's label that the diff contradicts). After every correction in the loop, check the notes again and show only those that still apply. If `<merge-danger>` is empty, add the one-line note "Merge danger: two-way (section omitted)" to the preview so the author can tell it was considered — preview only, never part of `<body>`. If `<checklist-state>` is `unusable`, show the note kept in Step 1 as well — informational only, it doesn't block "Looks good, create it."
 
 Ask with `AskUserQuestion` (single-select):
 
 - Question: "Does this PR look right?"
 - Put the full combined preview text into the `preview` field of every option, so it is visible in the dialog whichever option has focus; do not also print it as text above the dialog.
 - Options (four, the most a dialog allows):
-  - "Looks good, create it" (Recommended) — exit the loop, proceed to Step 8
+  - "Looks good, create it" (Recommended) — exit the loop, proceed to Step 7
   - "Change body" — the section dialog of `preview-loop.md`
   - "Change title or labels" — the title and labels dialog of `preview-loop.md`
   - "Change links or draft state" — the links dialog of `preview-loop.md`
@@ -249,9 +243,9 @@ After a change option, apply the correction as `preview-loop.md` says, re-render
 
 Loop has no fixed iteration cap — repeat until the author chooses "Looks good, create it."
 
-### Step 8 — Create PR
+### Step 7 — Create PR
 
-`<title>` is empty, or the `type: deployment` conflict of Step 4 is unresolved → write nothing: go back to the loop above and ask for the title or the labels under "Change title or labels".
+`<title>` is empty, or the `type: deployment` conflict of Step 3 is unresolved → write nothing: go back to the loop above and ask for the title or the labels under "Change title or labels".
 
 Write `<title>` as plain text to `<pr-dir>/title.txt` and `<body>` to `<pr-dir>/body.txt` with the Write tool, exactly as shown in the preview. Never put title or body into a shell command: both contain backticks, which the shell would run.
 
@@ -263,7 +257,7 @@ bash "${CLAUDE_PLUGIN_ROOT}/scripts/pr-body-check.sh" "<pr-dir>"
 
 Expected: `fileRisk.state` is `ok`, `uncovered` is `[]`, `closes.numbers` equals the issue numbers in `<closes>`, and `mergeDanger` is `null` exactly when `<merge-danger>` is empty. Anything else means the body drifted from the contract. Correct it yourself first (add the entries for the `uncovered` files, fix the section), write `<pr-dir>/body.txt` again and run the check again; name the correction in one line when you display the PR URL. If the second check fails too, show the difference in the preview, go back to the loop above, and run no `gh pr create`.
 
-Write `<selected-labels>`, one name per line, to `<pr-dir>/labels.txt` again if the loop changed them since the check of Step 4 (an empty file when there is none). Then create the PR. Write `yes` for a draft (`<draft-state>` is "Draft") and `no` otherwise. The script reads title, body and labels from the files and prints the PR URL:
+Write `<selected-labels>`, one name per line, to `<pr-dir>/labels.txt` again if the loop changed them since the check of Step 3 (an empty file when there is none). Then create the PR. Write `yes` for a draft (`<draft-state>` is "Draft") and `no` otherwise. The script reads title, body and labels from the files and prints the PR URL:
 
 ```bash
 bash "${CLAUDE_PLUGIN_ROOT}/scripts/pr-create.sh" create "<pr-dir>" <yes|no>

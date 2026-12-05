@@ -48,7 +48,7 @@
 #   skills: manual-only, so the model never starts them from a loose description match
 #       disable-model-invocation in all three skills
 #   skills: keyword arguments of the PR skills
-#       argument-hint and usage line of both PR skills, the answers of create-pr Steps 2 and 3 handed over through files
+#       argument-hint and usage line of both PR skills, the answers of create-pr Step 2 handed over through files
 #   the index at the top of this file
 #       every section of this file is listed here
 set -u
@@ -2508,7 +2508,7 @@ else
 fi
 expect_calls "skills/review-pr states its usage line" "$review_skill" 'Usage: `/review-pr [--pr <PR number or URL>]`.'
 
-# The number cleaning is done by `pr-data.sh links` (tested above): Steps 2 and 3 hand the answer over through a file, never through a command
+# The number cleaning is done by `pr-data.sh links` (tested above): Step 2 hands the answer over through a file, never through a command
 expect_calls "skills/create-pr hands the answers over through files" "$create_skill" 'issue-answer.txt' 'alert-answer.txt'
 
 # ---- the index at the top of this file ----
