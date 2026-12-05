@@ -101,9 +101,9 @@ Run these steps in this exact order. All preconditions have passed, so nothing i
 
 Collects what the reviewers need to know about the PR. A failing script call stops the run, as in Precondition 2. The body sections print a summary; linked issues, CI status and prior feedback are only collected, so they print nothing unless a warning applies.
 
-#### Body sections
+#### Summary line
 
-Prints the summary of the PR body. The parser runs again on purpose: its JSON comes from GitHub text and never goes into a command.
+The parser runs again on purpose: its JSON comes from GitHub text and never goes into a command.
 
 ```bash
 jq -Rs -f "${CLAUDE_PLUGIN_ROOT}/scripts/pr-body-parse.jq" "<pr-dir>/body.txt" | jq -c -f "${CLAUDE_PLUGIN_ROOT}/scripts/pr-context-line.jq"
@@ -111,39 +111,33 @@ jq -Rs -f "${CLAUDE_PLUGIN_ROOT}/scripts/pr-body-parse.jq" "<pr-dir>/body.txt" |
 
 Print `line` as its own message and each entry of `warnings` as its own line.
 
-#### Linked issues
+#### Collected context
 
-`<context.closes.numbers>` is empty → nothing to read, and no warning. Otherwise write the numbers (digits only, from the parser), separated by commas, to `<pr-dir>/issue-answer.txt` with the Write tool, then read all issues in one call. The script writes `issue-<number>.json` for each issue and prints `{status, items, notFound}`:
+Three parts, read one after the other. Nothing is printed unless a part says so; the details stay in `<pr-dir>`.
+
+**Linked issues.** `<context.closes.numbers>` is empty → skip this part. Otherwise write the numbers (digits only, from the parser), separated by commas, to `<pr-dir>/issue-answer.txt` with the Write tool, then run:
 
 ```bash
 bash "${CLAUDE_PLUGIN_ROOT}/scripts/pr-data.sh" links issue "<pr-dir>"
 ```
 
-- `status` is `invalid` → print "Warning: the linked issue numbers could not be read." and continue.
-- Every number in `notFound` → print "Warning: issue #<number> was not found." and continue. Nothing is asked.
-- Otherwise store `items` as `<linked-issues>`. The details stay in `<pr-dir>`.
+It prints `{status, items, notFound}`. `status` is `invalid` → print "Warning: the linked issue numbers could not be read." and continue. Print "Warning: issue #<number> was not found." for every number in `notFound` and continue; nothing is asked. Store `items` as `<linked-issues>`.
 
-#### CI status
-
-The status was fetched with the PR; the script reads it from `pr.json`:
+**CI status.** Fetched with the PR; do not wait for pending checks. A PR without any check is normal.
 
 ```bash
 bash "${CLAUDE_PLUGIN_ROOT}/scripts/pr-data.sh" ci "<pr-dir>"
 ```
 
-Store the printed JSON as `<ci-status>`. A PR without any check is normal: nothing passed, failed or pending. Do not wait for pending checks.
+Store the printed `{passed, failed, pending}` as `<ci-status>`.
 
-#### Prior feedback
-
-Everything already said on the PR, by anyone: comments, review summaries and inline comments on the diff.
-
-Comments and reviews were fetched with the PR. The script adds all pages of the inline comments, writes `feedback.json` and prints the counts:
+**Prior feedback** (comments, review summaries and inline comments, by anyone). The comments themselves stay in `<pr-dir>/feedback.json`, which can be long.
 
 ```bash
 bash "${CLAUDE_PLUGIN_ROOT}/scripts/pr-data.sh" feedback <pr.number> "<pr-dir>"
 ```
 
-Store the printed counts as `<prior-feedback>`. The comments themselves stay in `<pr-dir>/feedback.json`, which can be long.
+Store the printed counts as `<prior-feedback>`.
 
 ### Step 2 — Workspace
 
