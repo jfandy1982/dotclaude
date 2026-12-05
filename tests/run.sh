@@ -461,8 +461,9 @@ expect_error_empty "issue/an answer that is not an issue object" 1 other false "
 # links: the answer of the author is read from a file, cleaned, and each number is fetched (the fake gh answers every number with the same canned object)
 # run_links <stub-dir> <issue|alert> <answer>: run_data with the answer in <kind>-answer.txt of the fresh folder (LINKS_DIR); LINKS_STUB is the stub
 run_links() {
-  LINKS_STUB=$1
-  ANSWER_FILE="$2-answer.txt" ANSWER_TEXT=$3 run_data "$1" links "$2" PR_DIR
+  local stub=$1 kind=$2 answer=$3
+  LINKS_STUB=$stub
+  ANSWER_FILE="$kind-answer.txt" ANSWER_TEXT=$answer run_data "$stub" links "$kind" PR_DIR
   LINKS_DIR=$PR_DIR
   return 0
 }
