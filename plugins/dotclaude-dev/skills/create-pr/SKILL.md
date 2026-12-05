@@ -97,28 +97,23 @@ The script's answer is final: do not read `CLAUDE.md` or match patterns yourself
 
 If `<issue-arg>` is set, it is the author's answer: do not ask. Otherwise ask the author by plain text prompt: "Issue number(s) this PR closes? (comma-separated, e.g. 38, 42 — or N/A) Issues must be in this repository."
 
-Write the answer exactly as given to `<pr-dir>/issue-answer.txt` with the Write tool. It never goes into a command: it can hold quotes and backticks. Then run:
+Write the answer exactly as given to `<pr-dir>/issue-answer.txt` with the Write tool (it never goes into a command: it can hold quotes and backticks). Then run:
 
 ```bash
 bash "${CLAUDE_PLUGIN_ROOT}/scripts/pr-data.sh" links issue "<pr-dir>"
 ```
 
-The script checks the answer (`N/A` in any case means none; otherwise numbers separated by commas), cleans the list (leading zeros stripped, ascending, no duplicates), fetches every number (`issue-<N>.json` in `<pr-dir>`) and prints one JSON line `{status, items, notFound}`. Each item is `{number, state, title, open}`; `notFound` lists the numbers GitHub does not have.
+It prints one JSON line `{status, items, notFound}`: each item is `{number, state, title, open}`, `notFound` lists the numbers GitHub does not have.
 
 - `status` is `invalid` → ask again by plain text prompt (also when the answer came from `<issue-arg>`), write the new answer to the same file and run the command again.
 - `status` is `none`, or every number was dropped below (an empty list counts like `none`) → there is nothing to confirm: continue with `<closes>` and `<issue-context>` empty.
-- Each number in `notFound` → ask with `AskUserQuestion` ("Issue #N was not found. Correct the number or drop it?") with options "Correct the number" (ask for the new number as a plain text prompt, write it as the answer, run the command again and take its items) / "Drop it" (remove it from the list). Not a hard block.
-- Each item with `open` false → ask with `AskUserQuestion` ("Issue #N is already closed — still include?") with options "Include anyway" (keep it) / "Drop it" (remove it from the list). Not a hard block.
+- Each number in `notFound` → ask with `AskUserQuestion` ("Issue #N was not found. Correct the number or drop it?") with options "Correct the number" (ask for the new number by plain text prompt, write it as the answer, run the command again and take its items) / "Drop it" (remove it from the list). Not a hard block.
+- Each item with `open` false → ask with `AskUserQuestion` ("Issue #N is already closed — still include?") with options "Include anyway" / "Drop it". Not a hard block.
 - Every other item is kept.
 
-Then ask with `AskUserQuestion` to show a confirmation listing each kept issue number with its title:
+Then ask with `AskUserQuestion` "Confirm linked issues:" with the options "Use these issues" (Recommended; preview: each kept issue number with its title) and "Edit" (the author gives the new list by plain text prompt; write it as the answer, run the command again, apply the checks above to the result, then ask again).
 
-- Question: "Confirm linked issues:"
-- Options:
-  - "Use these issues" (Recommended) — preview: each issue number with its title
-  - "Edit" — author gives the new list by plain text prompt; write it as the answer, run the command again, apply the checks above to the result, then show this confirmation again
-
-Store the result as `<closes>`, one `Closes #N` line per kept issue. Read the file `<pr-dir>/issue-<N>.json` of every kept issue once and keep its title, full body and labels as `<issue-context>`. Subsequent steps (file risk, label inference, PR title, body) all use `<issue-context>` as additional signal alongside the branch context from Step 1. Step 7 is responsible for summarizing the issue body down to what's needed for the Why section — `<issue-context>` itself stores the full body, not a pre-truncated version.
+Store `<closes>` as one `Closes #N` line per kept issue. Read `<pr-dir>/issue-<N>.json` of every kept issue once and keep its title, full body and labels as `<issue-context>`: later steps use it as extra signal, and Step 7 summarizes the body for the Why section.
 
 ### Step 3 — CodeQL alert linking
 
@@ -134,11 +129,9 @@ Same procedure as Step 2, with these differences:
 - Not found: the question is "Alert #N was not found. Correct the number or drop it?" The alert may not exist, code scanning may be off, or you may lack access.
 - An alert is open only in the state `open`. For an item with `open` false the question is "Alert #N is already <state> — still include?" (`fixed` or `dismissed`).
 - The confirmation is "Confirm linked CodeQL alerts:" with the options "Use these alerts" (Recommended) and "Edit"; the preview lists each alert number with its rule id.
-- Nothing becomes `<closes>`. Read the file `<pr-dir>/alert-<N>.json` of every kept alert once and keep its `state`, `url`, `ruleId`, `ruleDescription`, `severity`, `message` and `path` as `<codeql-context>`; for `none` it stays empty. Subsequent steps (file risk, label inference, PR title, body) use `<codeql-context>` as additional signal alongside `<issue-context>` and the branch context from Step 1. `<codeql-context>` is commonly empty; this is not itself a warning.
+- Nothing becomes `<closes>`. Read `<pr-dir>/alert-<N>.json` of every kept alert once and keep its `state`, `url`, `ruleId`, `ruleDescription`, `severity`, `message` and `path` as `<codeql-context>` (commonly empty, not a warning); later steps use it as extra signal.
 
-There is no `Closes`-equivalent syntax for alerts — GitHub links a fixing branch/PR to an alert automatically once a scan of that branch clears the alert's fingerprint; this is not settable via `gh api`/`gh pr create`, so `create-pr` does not attempt it and adds no PR body section for alerts.
-
-**Manual steps for linked alerts.** The alert's own assignee and its Development-section branch link are GitHub UI-only actions with no API equivalent, and `create-pr` cannot verify them. They do not stop the flow: keep the `url` of every kept alert (from `<codeql-context>`) for the final message of Step 8.
+GitHub links a fixing branch to an alert by itself once a scan of that branch clears it, and `gh` cannot set it, so there is no PR body section for alerts. The assignee and the Development-section link of an alert are GitHub UI-only: keep the `url` of every kept alert for the final message of Step 8. This does not stop the flow.
 
 ### Step 4 — Label selection
 
