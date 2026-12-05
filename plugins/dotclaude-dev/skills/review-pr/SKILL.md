@@ -119,7 +119,7 @@ Three parts, read one after the other. Nothing is printed unless a part says so;
 bash "${CLAUDE_PLUGIN_ROOT}/scripts/pr-data.sh" links issue "<pr-dir>"
 ```
 
-It prints `{status, items, notFound}`. `status` is `invalid` → print "Warning: the linked issue numbers could not be read." and continue. Print "Warning: issue #<number> was not found." for every number in `notFound` and continue; nothing is asked. Store `items` as `<linked-issues>`.
+It prints `{status, items, notFound, notIssue}`. `status` is `invalid` → print "Warning: the linked issue numbers could not be read." and continue. Print "Warning: issue #<number> was not found." for every number in `notFound` and continue; nothing is asked. Print "Warning: #<number> is a PR, not an issue." for every number in `notIssue` and continue. Store `items` as `<linked-issues>`.
 
 **CI status.** Fetched with the PR; do not wait for pending checks. A PR without any check is normal.
 
