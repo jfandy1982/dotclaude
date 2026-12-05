@@ -40,6 +40,9 @@
 set -u -o pipefail
 
 SCRIPT="pr-data.sh"
+# character classes for tr (hosts and the answer N/A are compared without case)
+UPPER='[:upper:]'
+LOWER='[:lower:]'
 SUBCOMMANDS='pr|issue|alert|links|gate|ci|feedback'
 # shellcheck source=contract.sh
 source "$(dirname "${BASH_SOURCE[0]}")/contract.sh"
@@ -61,7 +64,7 @@ issue_or_pr() {
   else
     info=$(printf '%s' "$arg" | jq -Rr 'capture("^https?://(?<host>[^/]+)/(?<path>[^/]+/[^/]+)/(?:pull|issues)/(?<n>[0-9]+)") | [.host, .path, .n] | @tsv' 2> /dev/null) || return 0
     IFS=$'\t' read -r url_host path number <<< "$info"
-    [[ -n $number && $(printf '%s' "$url_host" | tr '[:upper:]' '[:lower:]') == "$(printf '%s' "$HOST" | tr '[:upper:]' '[:lower:]')" ]] || return 0
+    [[ -n $number && $(printf '%s' "$url_host" | tr "$UPPER" "$LOWER") == "$(printf '%s' "$HOST" | tr "$UPPER" "$LOWER")" ]] || return 0
   fi
   # stderr is dropped on purpose: the caller still needs the error of gh pr view in ERR_FILE
   answer=$(gh api --hostname "$HOST" "repos/$path/issues/$number" 2> /dev/null) || return 0
@@ -77,7 +80,7 @@ cmd_pr() {
   # the scheme of a URL is case-insensitive (HTTPS://...): gh gets it in lower case
   scheme=${pr_arg%%://*}
   if [[ $pr_arg == *://* && $scheme =~ ^[Hh][Tt][Tt][Pp][Ss]?$ ]]; then
-    pr_arg=$(printf '%s' "$scheme" | tr '[:upper:]' '[:lower:]')://${pr_arg#*://}
+    pr_arg=$(printf '%s' "$scheme" | tr "$UPPER" "$LOWER")://${pr_arg#*://}
   fi
   # only a number or a URL: anything else (--web, a branch name, #42) would reach gh as a flag or a different lookup
   [[ $pr_arg =~ ^[0-9]+$ || $pr_arg =~ ^https?://[^[:space:]]+$ ]] || usage
@@ -106,7 +109,7 @@ cmd_pr() {
   # a PR on another host than origin is out of scope (sameRepo is false): asking this host for it would only give a misleading not found
   pr_host=$(printf '%s' "$json" | jq -r '.url | capture("^https://(?<host>[^/]+)/").host' 2> /dev/null) || die "PR $pr_arg" "Cannot read the PR URL returned by gh."
   base=""
-  if [[ $(printf '%s' "$pr_host" | tr '[:upper:]' '[:lower:]') == "$(printf '%s' "$HOST" | tr '[:upper:]' '[:lower:]')" ]]; then
+  if [[ $(printf '%s' "$pr_host" | tr "$UPPER" "$LOWER") == "$(printf '%s' "$HOST" | tr "$UPPER" "$LOWER")" ]]; then
     run_gh "base commit of PR #$number" api --hostname "$HOST" "repos/$repo_path/pulls/$number"
     base=$(printf '%s' "$OUT" | jq -r '.base.sha // empty' 2> /dev/null) || die "PR $pr_arg" "Cannot read the base commit returned by gh."
     [[ -n $base ]] || die "PR $pr_arg" "Cannot read the base commit returned by gh."
@@ -169,7 +172,7 @@ cmd_links() {
   file="$dir/$kind-answer.txt"
   [[ -f $file ]] || die "$kind-answer.txt" "Folder $dir has no $kind-answer.txt. Write the answer of the author first."
   answer=$(sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' "$file" 2> /dev/null) || die "$kind-answer.txt" "Cannot read $file."
-  if [[ $(printf '%s' "$answer" | tr '[:upper:]' '[:lower:]') == "n/a" ]]; then
+  if [[ $(printf '%s' "$answer" | tr "$UPPER" "$LOWER") == "n/a" ]]; then
     links_output none "" ""
     return 0
   fi
