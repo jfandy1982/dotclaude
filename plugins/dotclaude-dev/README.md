@@ -17,7 +17,7 @@ Then run `/dotclaude-dev:doctor` inside the repository you want to use.
 | --- | --- | --- |
 | `doctor` | stable | Checks the prerequisites below (plugins, CLI tools, the GitHub login, environment variables) and offers to install or enable missing plugins. CLI tools, the login and environment variables are only reported, never fixed. |
 | `create-pr` | in development | Creates a pull request for the current branch: one preflight call, then it asks for linked issues and CodeQL alerts, infers labels, title and a body with a per-file risk section, shows one preview and creates the PR with `gh`. |
-| `review-pr` | in development | Prepares the review of an open PR created with `create-pr`: an isolated worktree, the PR context (file risk, merge danger, linked issues, CI status, prior feedback) and a listing of the changed files. The review itself (angles, findings, comments) is not implemented yet. |
+| `review-pr` | in development | Prepares the review of an open PR whose body has a `## File risk` section: an isolated worktree, the PR context (file risk, merge danger, linked issues, CI status, prior feedback) and a listing of the changed files. The review itself (angles, findings, comments) is not implemented yet. |
 
 A skill moves from "in development" to "stable" when a real end-to-end run has passed.
 
