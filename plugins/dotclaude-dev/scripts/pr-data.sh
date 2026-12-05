@@ -33,6 +33,7 @@
 #       verdict "stop" (not in this repository, not OPEN, a draft, from a fork; checked in this order, a stop carries no warning),
 #       "skip" (a deployment PR) or "ok"; message the text to print for stop and skip, else null;
 #       warning the line for a PR authored by the user running the skill (login equal ignoring case), else null.
+#       A preflight.json without username, or a pr.json without number or state, is an ordinary error.
 #   pr-data.sh ci <pr-dir>
 #       reads <pr-dir>/pr.json, prints {passed: <count>, failed: [check names], pending: [check names]}
 #   pr-data.sh feedback <pr-number> <pr-dir>
@@ -258,6 +259,10 @@ cmd_gate() {
   load_preflight "$dir"
   require_pr_json "$dir" "gate"
   username=$(jq -r '.username // ""' "$dir/preflight.json" 2> /dev/null) || die "gate" "Cannot read $dir/preflight.json."
+  # the four-eyes warning must not vanish because the login is missing, and a PR without number or state has no verdict
+  [[ -n $username ]] || die "gate" "$dir/preflight.json has no username. Run preflight first."
+  jq -e '(.number | type) == "number" and (.state | type) == "string"' "$dir/pr.json" > /dev/null 2>&1 ||
+    die "gate" "Cannot read the PR data in $dir/pr.json: a PR with a number and a state is needed. Fetch the PR first."
   # \u0027 is the apostrophe of "repo's": the program is in single quotes
   jq -c --arg repo "$REPO_URL" --arg username "$username" '
     def stop($m): {verdict: "stop", message: $m, warning: null};

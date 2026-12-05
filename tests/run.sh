@@ -907,6 +907,8 @@ while IFS='|' read -r url want; do
 done << 'EOF'
 https://github.example.local/org/repo.git|github.example.local
 https://github_ent.corp.local/org/repo.git|github_ent.corp.local
+https://github.example.local:8443/org/repo.git|github.example.local
+https://host.example.com./org/repo.git|host.example.com.
 git@github.example.local:org/repo.git|github.example.local
 ssh://git@github.example.local:2222/org/repo.git|github.example.local
 https://user@github.example.local/org/repo|github.example.local
@@ -923,6 +925,8 @@ for odd_host in 'x$(touch '"$tmp"'/host-pwned).example.com' 'x`id`.example.com' 
   expect_error "remote-host/a host with shell characters is refused: $odd_host" 1 other false
 done
 expect_absent "remote-host/nothing ran for the host" "$tmp/host-pwned"
+run_plain "$host_script" --url "https://-x.example.com/o/r"
+expect_error "remote-host/a host that starts with a hyphen is refused" 1 other false
 run_plain "$host_script" --url "https://[::1]/o/r"
 expect_error "remote-host/an IPv6 host is refused (hosts are DNS names)" 1 other false
 run_plain "$host_script"
@@ -2048,6 +2052,10 @@ fi
 stub=$(pf_stub)
 PF_REPO=$(pf_branch_repo feat feat-new) pf_run "$stub" "$pf_tmp" create-pr
 expect_call "preflight/create-pr: asks for the open PRs of the repository and the remote branch" "$stub" "pr list --repo https://github.example.local/o/r --head feat-new --state open"
+expect_jq "preflight/create-pr: a local and a remote branch name that differ are both printed" '.branch == "feat" and .remoteBranch == "feat-new"'
+jq -e '.branch == "feat" and .remoteBranch == "feat-new"' "$(jq -r '.prDir' "$tmp/data.out")/preflight.json" > /dev/null &&
+  report "preflight/create-pr: preflight.json holds both branch names" ok ||
+  report "preflight/create-pr: preflight.json holds both branch names" fail "$(cat "$tmp/data.out")"
 
 # a PR from a fork that uses the same head name does not count
 stub=$(pf_stub)
@@ -2406,7 +2414,11 @@ expect_gate "a stop carries no warning" stop "$gate_draft" ""
 run_gate '.author = null'
 expect_gate "a PR without an author passes without a warning" ok "" ""
 run_gate '.author.login = ""' none
-expect_gate "no username and an empty login give no warning" ok "" ""
+expect_error_text "gate/a preflight.json without username stops, the four-eyes warning cannot vanish" 1 other false "has no username"
+run_gate 'del(.state)'
+expect_error_text "gate/a pr.json without state stops" 1 other false "a number and a state is needed"
+run_gate 'del(.number)'
+expect_error_text "gate/a pr.json without number stops" 1 other false "a number and a state is needed"
 run_gate '.sameRepo = false | .url = "https://github.example.local/o/r2/pull/7$(touch '"$tmp"'/gate-pwned)"'
 expect_jq "gate/shell syntax in the PR URL stays text" '.message | contains("$(touch ")'
 expect_absent "gate/shell syntax in the PR URL runs nothing" "$tmp/gate-pwned"
@@ -2416,6 +2428,7 @@ run_stub "$(new_stub)" "$script" gate "$dir"
 expect_error "gate/no pr.json" 1 other false
 dir=$(new_work)
 printf '%s\n' "$not_json" > "$dir/pr.json"
+jq '. + {username: "john doe"}' "$dir/preflight.json" > "$dir/p.tmp" && mv "$dir/p.tmp" "$dir/preflight.json"
 run_stub "$(new_stub)" "$script" gate "$dir"
 expect_error_text "gate/a pr.json that is not JSON" 1 other false "Cannot read the PR data"
 dir=$(mktemp -d "$tmp/work-XXXXXX")
@@ -2451,6 +2464,11 @@ expect_line "an empty body warns the same" empty-body 'PR context: File risk non
 printf '%s\n' '{"closes":{"state":"unparsed","numbers":[]},"fileRisk":{"state":"empty","Critical":[],"Medium":[],"Low":[]},"mergeDanger":null}' > "$tmp/both.json"
 jq -c -f "$context_filter" "$tmp/both.json" > "$tmp/data.out" 2> "$tmp/data.err"; DATA_CODE=$?
 expect_jq "context-line/both warnings, File risk first" '.warnings == [$a, $b]' --arg a "$warn_empty" --arg b "$warn_closes"
+# a Merge danger section without text (a hand edit) still counts as one-way and is reported
+printf '%s\n' '{"closes":{"state":"missing","numbers":[]},"fileRisk":{"state":"ok","Critical":[],"Medium":[],"Low":["`a.md` — x"]},"mergeDanger":""}' > "$tmp/empty-danger.json"
+jq -c -f "$context_filter" "$tmp/empty-danger.json" > "$tmp/data.out" 2> "$tmp/data.err"; DATA_CODE=$?
+expect_jq "context-line/an empty Merge danger section is one-way and warns" '.line | contains("Merge danger: one-way")'
+expect_jq "context-line/the empty Merge danger warning" '.warnings == [$w]' --arg w 'Warning: the `## Merge danger` section is empty, so it counts as one-way.'
 
 # ---- review-worktree.sh ----
 # Real repositories with real commits; the scripts run in the repository like the skill runs them in the worktree.
@@ -2511,6 +2529,7 @@ rm "$wt_repo/untracked.txt"
 expect_clean "check-clean: another head" "$wt_repo" '.ok == false and (.problems[0] | startswith("HEAD is "))' "$WT_C1"
 not_a_repo=$(mktemp -d "$tmp/wt-none-XXXXXX")
 expect_clean "check-clean: a directory that is not a repository is an unknown state" "$not_a_repo" '.ok == false and (.problems[0] | contains("unknown"))'
+STUB_GIT_FAIL="status --porcelain" expect_clean "check-clean: the reason of git is in the problem" "$wt_repo" '.ok == false and (.problems[0] | contains("stub failure") and contains("unknown"))'
 STUB_GIT_FAIL="rev-parse HEAD" expect_clean "check-clean: a failing rev-parse is an unknown state" "$wt_repo" '.ok == false and (.problems[0] | contains("unknown"))' "$WT_C4"
 
 # a staged change and a file name with a space are reported by their names
