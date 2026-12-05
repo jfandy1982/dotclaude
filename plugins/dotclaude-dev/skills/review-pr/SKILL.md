@@ -179,37 +179,29 @@ Call `EnterWorktree` with the name `review-pr-<pr.number>`. The tool resumes an 
 
 > "Could not enter the worktree `review-pr-<pr.number>`. If you are already in a worktree session, exit it first, then re-run `/review-pr`."
 
-From here on the session works inside the worktree. Every stop in 2c calls `ExitWorktree` first, so the session never stays in a half-prepared worktree.
+From here on the session works inside the worktree. Every stop in 2c first calls `ExitWorktree`, with `remove` and `discard_changes: true` when `<resumed>` is false and `keep` when it is true, so the session never stays in a half-prepared worktree.
 
 **2c — Check out the PR head and confirm**
 
-If `<resumed>` is true, the worktree must be clean first:
+Every stop below first calls `ExitWorktree` as described in 2b. If `<resumed>` is true, the worktree must be clean first:
 
 ```bash
 bash "${CLAUDE_PLUGIN_ROOT}/scripts/review-worktree.sh" check-clean
 ```
 
-The script prints `{ok, problems}`. `ok` is `false` (local changes, or the state is unknown) → call `ExitWorktree` with `keep`, then stop:
-
-> "The existing worktree `review-pr-<pr.number>` has local changes. Clean it up or remove it, then re-run `/review-pr`."
+`ok` of the answer `{ok, problems}` is `false` (local changes, or the state is unknown) → stop with "The existing worktree `review-pr-<pr.number>` has local changes. Clean it up or remove it, then re-run `/review-pr`."
 
 ```bash
 git checkout --detach "<pr.headRefOid>"
 ```
 
-Non-zero exit → call `ExitWorktree` (`remove` with `discard_changes: true` when `<resumed>` is false, `keep` when it is true), then stop:
-
-> "Could not check out PR `<pr.number>` at `<pr.headRefOid>`."
+Non-zero exit → stop with "Could not check out PR `<pr.number>` at `<pr.headRefOid>`."
 
 ```bash
 git rev-parse --show-toplevel
 ```
 
-Non-zero exit → handle it like the failed checkout: call `ExitWorktree` the same way, then stop:
-
-> "Could not read the path of the worktree `review-pr-<pr.number>`."
-
-Store the printed path as `<worktree>`.
+Non-zero exit → stop with "Could not read the path of the worktree `review-pr-<pr.number>`." Otherwise store the printed path as `<worktree>`.
 
 If `<previous-head>` is set, work out the extra line of the confirmation now, before anything is printed. The script prints one line, or nothing:
 
