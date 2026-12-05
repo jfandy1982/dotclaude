@@ -1,6 +1,6 @@
 ---
 name: create-pr
-description: Use when creating a pull request for the current branch, which is already committed and pushed. Asks for linked issues and CodeQL alerts, infers labels, title and body with a per-file risk section from the diff, shows one preview and creates the PR with gh. Updating an existing PR is not supported yet.
+description: Use when creating a pull request for the current branch, which is already committed and pushed. Asks for linked issues and CodeQL alerts, infers labels, title and body with a per-file risk section from the diff, shows one preview and creates the PR with gh. Only creates: stops when the branch already has an open PR.
 disable-model-invocation: true
 compatibility: Requires git, gh CLI, jq and internet access to GitHub
 argument-hint: '[--issue numbers-or-na] [--alert numbers-or-na]'
@@ -35,7 +35,7 @@ Anything else (a token that is neither `--issue`, `--alert` nor part of a value,
 
 **Precondition 2 — Preflight**
 
-One script runs every check that needs no judgment, in this order: this is a git repository; the branch has an upstream on a remote, is not behind it and has no commits that are not on it yet (the remote is fetched first); the login on the host of the remote works; the repository behind the remote is readable; the branch is not the default branch. Then it creates a temporary folder. What is collected for the PR is saved in that folder, so later steps can read parts of it instead of carrying all of it in the conversation.
+One script runs every check that needs no judgment, in this order: this is a git repository; the branch has an upstream on a remote, is not behind it and has no commits that are not on it yet (the remote is fetched first); the login on the host of the remote works; the repository behind the remote is readable; the branch is not the default branch; the branch has no open PR (create-pr only creates a PR, so an open one stops the run). Then it creates a temporary folder. What is collected for the PR is saved in that folder, so later steps can read parts of it instead of carrying all of it in the conversation.
 
 ```bash
 bash "${CLAUDE_PLUGIN_ROOT}/scripts/preflight.sh" create-pr
@@ -45,20 +45,9 @@ Non-zero exit → stop with the `message` of the JSON line the script wrote to s
 
 The script prints one JSON line. Store `branch` as `<branch>`, `remote` as `<remote>`, `defaultBranch` as `<default-branch>` and `prDir` as `<pr-dir>`. Host, repository URL and path, the login and the branch name on the remote stay in `<pr-dir>/preflight.json`, where the scripts read them: do not copy them into later commands. Do not delete the folder.
 
-The folder holds `preflight.json` and later `diff/` (one diff file per changed file), `changed-files.list`, `file-table.json`, `labels.json`, `issue-<number>.json`, `alert-<number>.json`, `labels.txt`, `title.txt` and `body.txt`. A missing file means that part was not collected. A run reads only files it created itself: every run starts a new folder and fetches everything again.
+The folder holds `preflight.json` and later `diff/` (one diff file per changed file), `changed-files.list`, `file-table.json`, `labels.json`, `issue-answer.txt`, `issue-<number>.json`, `alert-answer.txt`, `alert-<number>.json`, `labels.txt`, `title.txt` and `body.txt`. A missing file means that part was not collected. A run reads only files it created itself: every run starts a new folder and fetches everything again.
 
 Every stored value is reused in later steps; never re-run a command whose result is stored.
-
-## Mode Detection
-
-```bash
-bash "${CLAUDE_PLUGIN_ROOT}/scripts/pr-create.sh" list-open-prs "<pr-dir>"
-```
-
-The script prints the open PRs of the branch as a JSON array of `{number, title, url}`.
-
-- Array not empty → **update mode is the only path**. (not yet implemented — stop with: "Update mode is not yet implemented. PR #`<number>` (`<url>`) is already open for this branch.", with the first entry of the array.)
-- Array empty → proceed to create flow.
 
 ## Create Flow
 
@@ -106,69 +95,54 @@ The script's answer is final: do not read `CLAUDE.md` or match patterns yourself
 
 ### Step 2 — Issue linking
 
-If `<issue-arg>` is set, use it as the author's answer and do not ask. Otherwise ask the author for issue numbers via a plain text prompt: "Issue number(s) this PR closes? (comma-separated, e.g. 38, 42 — or N/A) Issues must be in this repository."
+If `<issue-arg>` is set, it is the author's answer: do not ask. Otherwise ask the author by plain text prompt: "Issue number(s) this PR closes? (comma-separated, e.g. 38, 42 — or N/A) Issues must be in this repository."
 
-`N/A` in any case (`n/a`, `N/a`) means none. Otherwise split the answer at commas, trim spaces and check that every number is digits only, otherwise ask the author again via the plain text prompt, also when the answer came from `<issue-arg>`. Then clean the list with one command, which strips leading zeros, drops empty items and sorts ascending without duplicates (an empty result counts as invalid, so ask again), and use its output from here on:
-
-Write each number as its own argument in place of `<numbers>`, unquoted (they are digits only):
+Write the answer exactly as given to `<pr-dir>/issue-answer.txt` with the Write tool. It never goes into a command: it can hold quotes and backticks. Then run:
 
 ```bash
-printf '%s\n' <numbers> | sed -e 's/^0*//' -e '/./!d' | sort -nu
+bash "${CLAUDE_PLUGIN_ROOT}/scripts/pr-data.sh" links issue "<pr-dir>"
 ```
 
-For each number, run one command (they are independent, so they may run in parallel). The script writes `issue-<N>.json` into `<pr-dir>` and prints one line, `#<N> <title> (<STATE>)`:
+The script checks the answer (`N/A` in any case means none; otherwise numbers separated by commas), cleans the list (leading zeros stripped, ascending, no duplicates), fetches every number (`issue-<N>.json` in `<pr-dir>`) and prints one JSON line `{status, items, notFound}`. Each item is `{number, state, title, open}`; `notFound` lists the numbers GitHub does not have.
 
-```bash
-bash "${CLAUDE_PLUGIN_ROOT}/scripts/pr-data.sh" issue <N> "<pr-dir>"
-```
+- `status` is `invalid` → ask again by plain text prompt (also when the answer came from `<issue-arg>`), write the new answer to the same file and run the command again.
+- `status` is `none`, or every number was dropped below (an empty list counts like `none`) → there is nothing to confirm: continue with `<closes>` and `<issue-context>` empty.
+- Each number in `notFound` → ask with `AskUserQuestion` ("Issue #N was not found. Correct the number or drop it?") with options "Correct the number" (ask for the new number as a plain text prompt, write it as the answer, run the command again and take its items) / "Drop it" (remove it from the list). Not a hard block.
+- Each item with `open` false → ask with `AskUserQuestion` ("Issue #N is already closed — still include?") with options "Include anyway" (keep it) / "Drop it" (remove it from the list). Not a hard block.
+- Every other item is kept.
 
-- Exit 11 (`not_found`) → ask with `AskUserQuestion` ("Issue #N was not found. Correct the number or drop it?") with options "Correct the number" (ask for the new number as a plain text prompt, check and clean it like the first answer, then run the command for it) / "Drop it" (remove it from the list). Not a hard block.
-- Any other non-zero exit → stop, as described in Precondition 2.
-- State `CLOSED` → ask with `AskUserQuestion` ("Issue #N is already closed — still include?") with options "Include anyway" (keep it) / "Drop it" (remove it from the list). Not a hard block.
-- State `OPEN` → keep it.
-
-If the answer is `N/A`, or every number was dropped (an empty list counts like `N/A`), there is nothing to confirm: continue with `<closes>` and `<issue-context>` empty.
-
-Otherwise, ask with `AskUserQuestion` to show a confirmation listing each issue number with its fetched title:
+Then ask with `AskUserQuestion` to show a confirmation listing each kept issue number with its title:
 
 - Question: "Confirm linked issues:"
 - Options:
-  - "Use these issues" (Recommended) — preview: each issue number with its fetched title
-  - "Edit" — author revises the issue number list via a follow-up plain text prompt; check and clean the new list as above, run the command for each new number and apply the checks above, then show this confirmation again
+  - "Use these issues" (Recommended) — preview: each issue number with its title
+  - "Edit" — author gives the new list by plain text prompt; write it as the answer, run the command again, apply the checks above to the result, then show this confirmation again
 
 Store the result as `<closes>`, one `Closes #N` line per kept issue. Read the file `<pr-dir>/issue-<N>.json` of every kept issue once and keep its title, full body and labels as `<issue-context>`. Subsequent steps (file risk, label inference, PR title, body) all use `<issue-context>` as additional signal alongside the branch context from Step 1. Step 7 is responsible for summarizing the issue body down to what's needed for the Why section — `<issue-context>` itself stores the full body, not a pre-truncated version.
 
 ### Step 3 — CodeQL alert linking
 
-If `<alert-arg>` is set, use it as the author's answer and do not ask. Otherwise ask the author for CodeQL alert numbers via a plain text prompt: "CodeQL alert number(s) this PR fixes? (comma-separated, e.g. 3, 5 — or N/A) Alerts must be in this repository."
+Same procedure as Step 2, with these differences:
 
-Check and clean the answer exactly as in Step 2 (`N/A` in any case means none; otherwise digits only, ask again if not, also for `<alert-arg>`, then the cleaning command). For each number, run one command (they are independent, so they may run in parallel). The script writes `alert-<N>.json` into `<pr-dir>` and prints one line, `#<N> <ruleId> (<state>)`:
+- `<alert-arg>` instead of `<issue-arg>`. The plain text prompt is "CodeQL alert number(s) this PR fixes? (comma-separated, e.g. 3, 5 — or N/A) Alerts must be in this repository."
+- The answer goes to `<pr-dir>/alert-answer.txt`, the files are `alert-<N>.json`, and the title of an item is the rule id of the alert:
 
-```bash
-bash "${CLAUDE_PLUGIN_ROOT}/scripts/pr-data.sh" alert <N> "<pr-dir>"
-```
+  ```bash
+  bash "${CLAUDE_PLUGIN_ROOT}/scripts/pr-data.sh" links alert "<pr-dir>"
+  ```
 
-- Exit 11 (`not_found`) → ask with `AskUserQuestion` ("Alert #N was not found. Correct the number or drop it?" The alert may not exist, code scanning may be off, or you may lack access) with options "Correct the number" (ask for the new number as a plain text prompt, check and clean it like the first answer, then run the command for it) / "Drop it" (remove it from the list). Not a hard block.
-- Any other non-zero exit → stop, as described in Precondition 2.
-- State other than `open` (`fixed`, `dismissed`) → ask with `AskUserQuestion` ("Alert #N is already <state> — still include?") with options "Include anyway" (keep it) / "Drop it" (remove it from the list). Not a hard block.
-- State `open` → keep it.
-
-If the answer is `N/A`, or every number was dropped (an empty list counts like `N/A`), there is nothing to confirm: continue with `<codeql-context>` empty.
-
-Otherwise, ask with `AskUserQuestion` to show a confirmation listing each alert number with its `ruleId`:
-
-- Question: "Confirm linked CodeQL alerts:"
-- Options:
-  - "Use these alerts" (Recommended) — preview: each alert number with its `ruleId`
-  - "Edit" — author revises the alert number list via a follow-up plain text prompt; check and clean the new list as above, run the command for each new number and apply the checks above, then show this confirmation again
-
-Read the file `<pr-dir>/alert-<N>.json` of every kept alert once and keep its `state`, `url`, `ruleId`, `ruleDescription`, `severity`, `message` and `path` as `<codeql-context>`. Subsequent steps (file risk, label inference, PR title, body) use `<codeql-context>` as additional signal alongside `<issue-context>` and the branch context from Step 1. `<codeql-context>` is commonly empty; this is not itself a warning.
+- Not found: the question is "Alert #N was not found. Correct the number or drop it?" The alert may not exist, code scanning may be off, or you may lack access.
+- An alert is open only in the state `open`. For an item with `open` false the question is "Alert #N is already <state> — still include?" (`fixed` or `dismissed`).
+- The confirmation is "Confirm linked CodeQL alerts:" with the options "Use these alerts" (Recommended) and "Edit"; the preview lists each alert number with its rule id.
+- Nothing becomes `<closes>`. Read the file `<pr-dir>/alert-<N>.json` of every kept alert once and keep its `state`, `url`, `ruleId`, `ruleDescription`, `severity`, `message` and `path` as `<codeql-context>`; for `none` it stays empty. Subsequent steps (file risk, label inference, PR title, body) use `<codeql-context>` as additional signal alongside `<issue-context>` and the branch context from Step 1. `<codeql-context>` is commonly empty; this is not itself a warning.
 
 There is no `Closes`-equivalent syntax for alerts — GitHub links a fixing branch/PR to an alert automatically once a scan of that branch clears the alert's fingerprint; this is not settable via `gh api`/`gh pr create`, so `create-pr` does not attempt it and adds no PR body section for alerts.
 
 **Manual steps for linked alerts.** The alert's own assignee and its Development-section branch link are GitHub UI-only actions with no API equivalent, and `create-pr` cannot verify them. They do not stop the flow: keep the `url` of every kept alert (from `<codeql-context>`) for the final message of Step 8.
 
 ### Step 4 — Label selection
+
+Read `${CLAUDE_PLUGIN_ROOT}/references/labels.md` once now: it says how to infer the `type:` and `aspect:` label.
 
 ```bash
 bash "${CLAUDE_PLUGIN_ROOT}/scripts/pr-create.sh" labels "<pr-dir>"
@@ -181,15 +155,7 @@ The script writes the labels that may be chosen to `<pr-dir>/labels.json` and pr
 - `mode` is `taxonomy` → the printed labels are the ones with `type:` or `aspect:` prefix; use only those. Suppress all other labels (`priority:`, `status:`, community labels).
 - `mode` is `fallback` → no `type:`/`aspect:` labels exist; the printed labels are all repo labels. The enforcement rules below do not apply — suggest the most appropriate label from what is available, no minimum-selection required.
 
-**Inference:** From the branch context gathered in Step 1 (commit messages, branch name, changed files, diff), `<issue-context>` from Step 2, and `<codeql-context>` from Step 3, infer a suggested `type:` label. Conventional commit prefixes are the primary signal (mapped with the table below); changed files, diff content, and any linked issue reinforce or override when the prefix signal is weak or absent. If no clear signal, no `type:` label is inferred.
-
-From the branch context gathered in Step 1 (changed files, diff content), `<issue-context>` from Step 2, and `<codeql-context>` from Step 3, infer a suggested `aspect:` label. Signal: changed files and diff content, weighed against the fetched label descriptions (Step 4) for topic/area match — e.g. changes concentrated in UI components/templates suggest `aspect: ui`, changes to CLI/API surface suggest `aspect: api`, changes to repo tooling/config suggest `aspect: repo`; a linked CodeQL alert's flagged file path reinforces this same matching (e.g. an alert flagging an auth file alongside a `security` aspect label). No inference is attempted from branch name — too context-dependent to guess reliably. If no clear signal, no `aspect:` label is inferred.
-
-A `type:` or `aspect:` label that a linked issue carries (from `<issue-context>`) and that exists in the label list is a strong signal: prefer it over a weak or absent signal from the commit prefix or the diff, and keep the note "Linked issue has `<label>`, the diff suggests `<derived guess>`." for the Step 7 preview when the two disagree, so the author can pick.
-
-Infer at most one label per prefix (one `type:`, one `aspect:`); the author can change or add labels in the loop.
-
-If no `type:` label could be inferred, leave the slot empty rather than blocking.
+**Inference:** infer the suggested `type:` and `aspect:` label as `labels.md` says, from the branch context of Step 1, `<issue-context>` from Step 2, `<codeql-context>` from Step 3 and the label descriptions the script printed. Map a commit type to a label with the table below.
 
 #### Commit type and label
 
@@ -208,7 +174,7 @@ One table, used in both directions: Step 4 maps a commit type to a label, Step 6
 - Backward, a label gives the first commit type listed for it (`type: bug` → `fix`, `type: enhancement` → `feat`, `type: chore` → `chore`). A label without a row (`type: breaking-change`, `type: dependencies`, `type: deployment`, `type: deprecation`) gives no commit type.
 - A scope in a commit prefix (`fix(ui):`) counts as its type for the label. A scope is kept in the title only if the author types one in the loop; a scope that only a commit message used is dropped.
 - A mapped label that does not exist in the repository is dropped by the verification below, with a note.
-- The table is the default: the diff and the label of a linked issue can still override it, as described above.
+- The table is the default: the diff and the label of a linked issue can still override it, as `labels.md` describes.
 
 #### Verification
 
@@ -231,37 +197,9 @@ Store the final label set as `<selected-labels>`.
 
 ### Step 5 — File risk
 
-Using the `<file-table>` paths from Step 1, `<issue-context>` from Step 2, `<codeql-context>` from Step 3, and the label descriptions fetched in Step 4, classify each file, then group files that belong together (see Grouping).
+Read `${CLAUDE_PLUGIN_ROOT}/references/file-risk.md` and `${CLAUDE_PLUGIN_ROOT}/references/pr-body.md` once now. The first says how to classify, group and rank the files, the second defines the format of every section of the body. Step 7 reuses the second; do not read either again.
 
-Read `${CLAUDE_PLUGIN_ROOT}/references/pr-body.md` once now: it defines the format of every section of the body. Step 7 reuses it; do not read it again.
-
-| Risk | File characteristics |
-| --- | --- |
-| **Critical** | Auth/security logic, core business rules, data models, DB migrations, and the deletion of a file of one of these kinds |
-| **Medium** | Service methods, DTOs, state management, API contracts, CI/CD workflows (`.github/workflows/*`); default for unrecognized files |
-| **Low** | Tests, renaming, styling/templates, README, config files |
-
-Classify by what actually changed in the diff, not just the file name — e.g. a one-line version bump in `package-lock.json` stays Low, while hundreds of changed lines from a major upgrade may warrant a higher classification. For a generated file the numbers in `<file-table>` are the evidence (Step 1 says when to read more).
-
-Also weigh each file against the PR's overall intent, not just its own diff in isolation — the same file pair can rank differently depending on what the PR is actually about. In a dependency-update PR, `package.json` is the intentional change and outranks `package-lock.json`, which is just the mechanical follow-on. In a feature PR that happens to add a dependency, the reverse holds — `package-lock.json` (and often `package.json` itself) is a low-risk side effect, and the real risk sits in the feature code elsewhere in the diff. Derive the PR's overall intent from the branch context gathered in Step 1 (commit messages, branch name, dominant change) rather than reasoning about each file in a vacuum.
-
-Use the fetched label descriptions (Step 4) as an additional signal for which areas/topics matter in this repo — e.g. a label described as covering authentication or data access raises attention on `src/users/user.service.ts`; a label described as CI or infrastructure raises attention on `.github/workflows/ci.yml`. Only apply this when a label's description clearly maps to the changed files — don't force a connection that isn't there.
-
-A file flagged by a linked CodeQL alert (`<codeql-context>` from Step 3, matched by the alert's `path`) is raised at least to the risk level for the alert's `severity`: `critical` or `high` → Critical, `medium` → Medium, `low` → Low. This only raises a file, it never lowers one, and `null` means no severity: no raise. Only an alert with state `open` raises a file; a `fixed` or `dismissed` alert the author chose to include is context only. Don't let the file's own name-based default (e.g. `src/users/user.service.ts`, normally Medium) undersell a file with an open security finding on it.
-
-When in doubt, classify up rather than down.
-
-#### Grouping
-
-Group files that change together, so real risk is not buried in a long list. `pr-body.md` defines what a group is and which files can never be in one; this section is only the judgment. Decide per PR from everything gathered above (diff, intent, issue, CodeQL alert, labels). Examples, not a complete list:
-
-- the `.ts`, `.spec.ts`, `.scss` and `.html` of one new component → one group, named as the component
-- a script, its tests and its fixtures → one group per kind
-- a folder of test fixtures → the directory as one entry
-
-#### Ranking
-
-Within a subsection, two files can share the same bucket but not the same severity — e.g. `db/migrations/0042_drop_users_legacy_id.sql` and `src/users/user.service.ts` can both be Critical, but the migration mutates persisted data and is hard to roll back, while the service change is contained and easy to revert with a follow-up PR. Order entries within each subsection by that severity (irreversibility and blast radius first), falling back to alphabetical by path only when two files are genuinely comparable in severity.
+Classify each file of `<file-table>` as `file-risk.md` says, with `<issue-context>` from Step 2, `<codeql-context>` from Step 3 and the label descriptions fetched in Step 4. Then group the files that belong together and rank the entries within each subsection.
 
 #### Format
 
@@ -300,6 +238,8 @@ Default `<draft-state>` to "Ready for review". It has exactly two values, "Draft
 
 #### Combined preview and confirmation loop
 
+Read `${CLAUDE_PLUGIN_ROOT}/references/preview-loop.md` once now: it defines the three follow-up dialogs and how to apply a correction.
+
 Render `<title>`, `<selected-labels>`, the full `<body>` (What/Why + File risk + Merge danger + Closes + PR checklist), and `<draft-state>` together as one combined preview. If `<title>` is empty (show it as "(missing, needs your input)") or fails conventional commit format, or if no `type:` label was inferred, call this out explicitly in the preview rather than silently presenting it as final. Show the notes kept in Step 4 as well (a dropped label, a missing `type:` label, a `type: deployment` conflict, a linked issue's label that the diff contradicts). After every correction in the loop, check the notes again and show only those that still apply. If `<merge-danger>` is empty, add the one-line note "Merge danger: two-way (section omitted)" to the preview so the author can tell it was considered — preview only, never part of `<body>`. If `<checklist-state>` is `unusable`, show the note kept in Step 1 as well — informational only, it doesn't block "Looks good, create it."
 
 Ask with `AskUserQuestion` (single-select):
@@ -308,19 +248,11 @@ Ask with `AskUserQuestion` (single-select):
 - Put the full combined preview text into the `preview` field of every option, so it is visible in the dialog whichever option has focus; do not also print it as text above the dialog.
 - Options (four, the most a dialog allows):
   - "Looks good, create it" (Recommended) — exit the loop, proceed to Step 8
-  - "Change body" — the section dialog below
-  - "Change title or labels" — the title and labels dialog below
-  - "Change links or draft state" — the links dialog below
+  - "Change body" — the section dialog of `preview-loop.md`
+  - "Change title or labels" — the title and labels dialog of `preview-loop.md`
+  - "Change links or draft state" — the links dialog of `preview-loop.md`
 
-The three follow-up dialogs are single-select too, so each option can carry a `preview` with the current text of what it changes. The author picks one entry, you ask for the correction as a plain text prompt (except "Draft or ready", which toggles without asking), apply it, re-render the combined preview and ask the question above again. To change several things, the author goes round the loop again.
-
-| Dialog | Options | Preview of each option | The correction |
-| --- | --- | --- | --- |
-| Change body | What, Why, File risk, Merge danger | the current text of that section (Merge danger: "(none, two-way)" when empty) | updates `<body>`; File risk keeps the format of `pr-body.md`; Merge danger sets `<merge-danger>` (empty means two-way) and rebuilds its section, so Step 8 finds both in agreement |
-| Change title or labels | Title, Labels | the current `<title>` (or "(missing, needs your input)"), the current `<selected-labels>` | a corrected label goes through the Step 4 verification, a failing one is not set and the preview says so |
-| Change links or draft state | Issue links, CodeQL alert links, Draft or ready | the current `Closes` lines (or "none"), the current alerts (or "none"), the current `<draft-state>` | see below |
-
-A corrected issue or alert list goes through the checks of Step 2 or 3 (not found, already closed, fixed or dismissed). Then rebuild only what is derived from the links mechanically: `<closes>`, `<issue-context>` or `<codeql-context>`, and the `## Closes` section. If a new open alert flags a file, raise that file as Step 5 says, take it out of a group, and update `<file-risk>` and the body. The Why, the labels and the title are not re-derived: the author already approved them. Add the note "Why, labels and title were not re-derived from the new links." to the next preview. "Draft or ready" toggles `<draft-state>` between "Draft" and "Ready for review".
+After a change option, apply the correction as `preview-loop.md` says, re-render the combined preview and ask the question above again.
 
 Loop has no fixed iteration cap — repeat until the author chooses "Looks good, create it."
 

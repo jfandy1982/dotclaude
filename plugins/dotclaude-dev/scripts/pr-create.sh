@@ -5,10 +5,6 @@
 #       gh label list (limit 50: the target repos have about 25 labels, raise it if a repo exceeds 50);
 #       writes <pr-dir>/labels.json (the labels that may be chosen: the printed ones), prints {mode, labels}:
 #       "taxonomy" with the labels prefixed type: or aspect:, or "fallback" with all labels when there are none
-#   pr-create.sh list-open-prs <pr-dir>
-#       prints the open PRs of this repository whose head is the branch name on the remote (remoteBranch of
-#       <pr-dir>/preflight.json, written by preflight.sh create-pr): [{number, title, url}]. A PR from a fork that
-#       happens to use the same head name does not count.
 #   pr-create.sh check-labels <pr-dir>
 #       reads the label names (one per line) from <pr-dir>/labels.txt and prints {unknown: [...]}: the names that
 #       <pr-dir>/labels.json does not have. A label name is never typed into a command: GitHub allows any character in it.
@@ -20,7 +16,7 @@
 set -u -o pipefail
 
 SCRIPT="pr-create.sh"
-SUBCOMMANDS='labels|list-open-prs|check-labels|create'
+SUBCOMMANDS='labels|check-labels|create'
 # shellcheck source=contract.sh
 source "$(dirname "${BASH_SOURCE[0]}")/contract.sh"
 
@@ -35,18 +31,6 @@ cmd_labels() {
   chosen=$(printf '%s' "$result" | jq -c '.labels' 2> /dev/null) || die "labels of $REPO_URL" "Cannot read the labels returned by gh."
   write_file "$dir" labels.json "$chosen"
   printf '%s\n' "$result"
-  return 0
-}
-
-cmd_list_open_prs() {
-  local dir=$1 branch
-  load_preflight "$dir"
-  branch=$(jq -r '.remoteBranch // empty' "$dir/preflight.json" 2> /dev/null)
-  [[ -n $branch ]] || die "preflight.json" "$dir/preflight.json names no remote branch. Run preflight.sh create-pr first."
-  # shortcut: gh pr list --json isCrossRepository (as in gh pr view) is assumed, not run against a real gh; drop the filter if gh refuses the field
-  run_gh "open PRs of branch $branch" pr list --repo "$REPO_URL" --head "$branch" --state open --json number,title,url,isCrossRepository
-  printf '%s' "$OUT" | jq -c '[.[] | select(.isCrossRepository | not) | {number, title, url}]' 2> /dev/null ||
-    die "open PRs of branch $branch" "Cannot read the PR list returned by gh."
   return 0
 }
 
@@ -97,7 +81,6 @@ main() {
   [[ $# -gt 0 ]] && shift
   case $cmd in
     labels) [[ $# -eq 1 ]] || usage; cmd_labels "$@" ;;
-    list-open-prs) [[ $# -eq 1 ]] || usage; cmd_list_open_prs "$@" ;;
     check-labels) [[ $# -eq 1 ]] || usage; cmd_check_labels "$@" ;;
     create) [[ $# -eq 2 ]] || usage; cmd_create "$@" ;;
     *) usage ;;

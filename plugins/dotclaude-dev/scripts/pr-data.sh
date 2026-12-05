@@ -10,6 +10,14 @@
 #   pr-data.sh alert <alert-number> <pr-dir>
 #       one code scanning alert, reduced to {number, state, url, ruleId, ruleDescription, severity, message, path}
 #       (missing parts null), written to <pr-dir>/alert-<alert-number>.json, prints "#<number> <ruleId> (<state>)"
+#   pr-data.sh links <issue|alert> <pr-dir>
+#       the answer of the author to "which issues / alerts", as typed, is in <pr-dir>/issue-answer.txt or alert-answer.txt
+#       (written by the skill, never put into a command). N/A in any case means none; otherwise numbers separated by commas,
+#       spaces around them allowed. Cleans the list (no leading zeros, ascending, no duplicates), runs issue or alert for each
+#       number one after the other, and prints {status, items, notFound}:
+#       status "none" (N/A), "invalid" (anything else than numbers, or only zeros) or "ok";
+#       items [{number, state, title, open}] (title: the issue title, for an alert its rule id; open: issue OPEN, alert open);
+#       notFound [number]: numbers GitHub does not have (not_found of that call). Any other failure ends the script as usual.
 #   pr-data.sh ci <pr-dir>
 #       reads <pr-dir>/pr.json, prints {passed, failed, pending}
 #   pr-data.sh feedback <pr-number> <pr-dir>
@@ -20,7 +28,7 @@
 set -u -o pipefail
 
 SCRIPT="pr-data.sh"
-SUBCOMMANDS='pr|issue|alert|ci|feedback'
+SUBCOMMANDS='pr|issue|alert|links|ci|feedback'
 # shellcheck source=contract.sh
 source "$(dirname "${BASH_SOURCE[0]}")/contract.sh"
 
@@ -94,6 +102,57 @@ cmd_alert() {
   return 0
 }
 
+# links_output <status> <items-lines> <not-found-lines>: the one JSON line of links; the lines are one JSON value each
+links_output() {
+  local status=$1 items=$2 missing=$3
+  jq -nc --arg status "$status" --argjson items "$(printf '%s' "$items" | jq -sc . 2> /dev/null)" \
+    --argjson notFound "$(printf '%s' "$missing" | jq -sc . 2> /dev/null)" '{status: $status, items: $items, notFound: $notFound}' 2> /dev/null ||
+    die "links" "Cannot build the answer."
+  return 0
+}
+
+cmd_links() {
+  local kind=$1 dir=$2 file answer re numbers number code line item stderr_file items="" missing=""
+  [[ $kind == issue || $kind == alert ]] || usage
+  file="$dir/$kind-answer.txt"
+  [[ -f $file ]] || die "$kind-answer.txt" "Folder $dir has no $kind-answer.txt. Write the answer of the author first."
+  answer=$(sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' "$file")
+  if [[ $(printf '%s' "$answer" | tr '[:upper:]' '[:lower:]') == "n/a" ]]; then
+    links_output none "" ""
+    return 0
+  fi
+  re='^[0-9]+([[:space:]]*,[[:space:]]*[0-9]+)*$'
+  numbers=""
+  # every character that is no digit separates numbers; the answer is known to hold only digits, commas and spaces
+  [[ $answer =~ $re ]] && numbers=$(printf '%s\n' "$answer" | tr -cs '0-9' '\n' | sed -e 's/^0*//' -e '/./!d' | sort -nu)
+  if [[ -z $numbers ]]; then
+    links_output invalid "" ""
+    return 0
+  fi
+  stderr_file=$(mktemp "$TEMP_BASE/stderr-XXXXXX" 2> /dev/null) || die "$kind-answer.txt" "Cannot create a file in $TEMP_BASE."
+  # shortcut: one call after the other (the skill may have run them in parallel), a typical answer has one to three numbers
+  for number in $numbers; do
+    code=0
+    line=$("cmd_$kind" "$number" "$dir" 2> "$stderr_file") || code=$?
+    if [[ $code -eq 0 ]]; then
+      if [[ $kind == issue ]]; then
+        item=$(jq -c '{number, state, title, open: (.state == "OPEN")}' "$dir/issue-$number.json" 2> /dev/null)
+      else
+        item=$(jq -c '{number, state, title: .ruleId, open: (.state == "open")}' "$dir/alert-$number.json" 2> /dev/null)
+      fi
+      [[ -n $item ]] || die "$kind #$number" "Cannot read the $kind returned by gh."
+      items="$items$item"$'\n'
+    elif [[ $code -eq 11 ]]; then
+      missing="$missing$number"$'\n'
+    else
+      cat "$stderr_file" >&2
+      exit "$code"
+    fi
+  done
+  links_output ok "$items" "$missing"
+  return 0
+}
+
 cmd_ci() {
   local dir=$1
   require_pr_json "$dir" "CI status"
@@ -137,6 +196,7 @@ main() {
     pr) [[ $# -eq 2 ]] || usage; cmd_pr "$@" ;;
     issue) [[ $# -eq 2 ]] || usage; cmd_issue "$@" ;;
     alert) [[ $# -eq 2 ]] || usage; cmd_alert "$@" ;;
+    links) [[ $# -eq 2 ]] || usage; cmd_links "$@" ;;
     ci) [[ $# -eq 1 ]] || usage; cmd_ci "$@" ;;
     feedback) [[ $# -eq 2 ]] || usage; cmd_feedback "$@" ;;
     *) usage ;;
