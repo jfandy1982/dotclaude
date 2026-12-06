@@ -3155,6 +3155,11 @@ expect_jq "findings/angles: the dummy angles write a valid findings file" '.ok =
 run_plain "$findings_script" merge "$dir"
 expect_jq "findings/angles: the dummy angles give two findings, one of them found by both" '(.findings | length) == 2 and .findings[0].severityScore == 92 and (.findings[0].reviewers | length) == 2 and (.findings[1].reviewers | length) == 1'
 
+# the review skill calls the findings steps and the files they need
+expect_calls "skills/review-pr runs the findings steps in its review" "$review_skill" \
+  'scripts/findings.sh" validate "<pr-dir>" "<worktree>"' 'scripts/findings.sh" merge "<pr-dir>"' 'scripts/findings.sh" rank "<pr-dir>"' \
+  'references/review-dispatch.md' 'references/findings-contract.json' 'references/angles/' 'scripts/review-worktree.sh" check-clean "<pr.headRefOid>"'
+
 [[ ! -s $tmp/not-found ]] || report "helpers: every command a test calls exists" fail "command not found: $(sort -u "$tmp/not-found" | tr '\n' ' ')"
 
 echo "$passed passed, $failed failed"
