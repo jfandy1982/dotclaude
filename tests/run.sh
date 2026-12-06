@@ -2903,6 +2903,53 @@ else
   report "findings/validate: wrong arguments are a usage error" fail "exit $DATA_CODE"
 fi
 
+# merge: the dummy case of the spec, then the rules for duplicates
+dir=$(new_findings_dir)
+put_angle "$dir" dummy-a "[$(fnd src/x.ts 12 18 bug 92)]" "a said"
+put_angle "$dir" dummy-b "[$(fnd src/x.ts 15 '' bug 20), $(fnd src/y.ts 40 '' tests 55)]" "b said"
+run_plain "$findings_script" merge "$dir"
+expect_jq "findings/merge: the dummy case becomes two findings" '.angles == ["dummy-a","dummy-b"] and .notChecked == {"dummy-a": "a said", "dummy-b": "b said"} and (.findings | length) == 2'
+expect_jq "findings/merge: F1 keeps the highest score, all scores and both reviewers" '.findings[0] | .id == "F1" and .file == "src/x.ts" and .line == 12 and .endLine == 18 and .severityScore == 92
+  and .scores == [{reviewer: "dummy-a", score: 92}, {reviewer: "dummy-b", score: 20}] and .reviewers == ["dummy-a","dummy-b"] and .title == "t src/x.ts:12 bug"'
+expect_jq "findings/merge: F2 is untouched" '.findings[1] | .id == "F2" and .file == "src/y.ts" and .line == 40 and .endLine == null and .severityScore == 55 and .reviewers == ["dummy-b"]'
+if [[ -f "$dir/merged.json" ]] && [[ $(jq -c . "$dir/merged.json") == "$(cat "$tmp/data.out")" ]]; then
+  report "findings/merge: prints what it writes to merged.json" ok
+else
+  report "findings/merge: prints what it writes to merged.json" fail "$(cat "$tmp/data.out")"
+fi
+
+# merge_count <name> <expected-count> <findings-of-a-json-array> [<findings-of-b>]: the number of merged findings
+merge_count() {
+  local name=$1 expected=$2 a=$3 b=${4:-[]}
+  dir=$(new_findings_dir)
+  put_angle "$dir" dummy-a "$a"
+  put_angle "$dir" dummy-b "$b"
+  run_plain "$findings_script" merge "$dir"
+  expect_jq "findings/merge: $name" '(.findings | length) == $n' --argjson n "$expected"
+  return 0
+}
+
+merge_count "other never merges" 2 "[$(fnd src/x.ts 5 '' other 50)]" "[$(fnd src/x.ts 5 '' other 50)]"
+merge_count "no line never merges" 2 "[$(fnd src/x.ts '' '' bug 50)]" "[$(fnd src/x.ts '' '' bug 50)]"
+merge_count "a PR-wide finding never merges" 2 "[$(fnd '' '' '' bug 50)]" "[$(fnd '' '' '' bug 50)]"
+merge_count "another category stays apart" 2 "[$(fnd src/x.ts 5 '' bug 50)]" "[$(fnd src/x.ts 5 '' security 50)]"
+merge_count "another file stays apart" 2 "[$(fnd src/x.ts 5 '' bug 50)]" "[$(fnd src/y.ts 5 '' bug 50)]"
+merge_count "ranges that touch merge" 1 "[$(fnd src/x.ts 12 18 bug 50)]" "[$(fnd src/x.ts 18 20 bug 50)]"
+merge_count "ranges that are adjacent stay apart" 2 "[$(fnd src/x.ts 12 18 bug 50)]" "[$(fnd src/x.ts 19 20 bug 50)]"
+merge_count "a chain of overlaps merges" 1 "[$(fnd src/x.ts 1 5 bug 50), $(fnd src/x.ts 9 12 bug 50)]" "[$(fnd src/x.ts 5 9 bug 50)]"
+merge_count "two angles without findings" 0 "[]" "[]"
+
+dir=$(new_findings_dir)
+put_angle "$dir" dummy-a "[$(fnd src/x.ts 12 18 bug 50)]"
+put_angle "$dir" dummy-b "[$(fnd src/x.ts 12 18 bug 50)]"
+run_plain "$findings_script" merge "$dir"
+expect_jq "findings/merge: equal scores are listed by angle name" '.findings[0].scores == [{reviewer: "dummy-a", score: 50}, {reviewer: "dummy-b", score: 50}]'
+
+dir=$(new_findings_dir)
+put_angle "$dir" dummy-a "[$(fnd src/y.ts 3 '' bug 10), $(fnd src/x.ts 30 '' bug 10), $(fnd '' '' '' other 10), $(fnd src/x.ts 2 '' tests 10)]"
+run_plain "$findings_script" merge "$dir"
+expect_jq "findings/merge: numbered by file, line and category, a PR-wide finding last" '[.findings[] | [.id, .file, .line]] == [["F1","src/x.ts",2],["F2","src/x.ts",30],["F3","src/y.ts",3],["F4",null,null]]'
+
 [[ ! -s $tmp/not-found ]] || report "helpers: every command a test calls exists" fail "command not found: $(sort -u "$tmp/not-found" | tr '\n' ' ')"
 
 echo "$passed passed, $failed failed"

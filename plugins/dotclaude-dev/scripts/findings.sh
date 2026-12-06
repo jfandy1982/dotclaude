@@ -4,7 +4,10 @@
 #       prints {ok, problems, angles}: ok is true when every angle file has the shape of the contract (see references/findings-contract.json
 #       and scripts/findings-validate.jq) and at least one angle file exists. With <worktree>, every file named in a finding must exist there.
 #       The angle name is the file name without ".json"; each problem starts with it.
-#   findings.sh merge <pr-dir> and findings.sh rank <pr-dir>: not built yet.
+#   findings.sh merge <pr-dir>
+#       reads the validated angle files, merges findings that are the same by the rule in scripts/findings-merge.jq, writes
+#       <pr-dir>/merged.json and prints the same JSON on one line.
+#   findings.sh rank <pr-dir>: not built yet.
 # validate exits 0 whatever it finds about the files: a bad file is a result the skill stops on, not an error. A wrong argument is a usage
 # error (exit 2); a missing folder or an unreadable contract is exit 1 (see contract.sh).
 # Portable to bash 3.2 and BSD tools (macOS): no GNU-only options.
@@ -53,11 +56,27 @@ cmd_validate() {
   return 0
 }
 
+cmd_merge() {
+  local dir=$1 file angle input="" merged
+  [[ -d $dir/findings ]] || die "findings" "Folder $dir/findings does not exist."
+  for file in "$dir"/findings/*.json; do
+    [[ -e $file ]] || continue
+    angle=$(basename "$file" .json)
+    input="$input$(jq -c --arg a "$angle" '{angle: $a, notChecked: .notChecked, findings: .findings}' "$file" 2> /dev/null)"$'\n' ||
+      die "$angle.json" "Cannot read $file."
+  done
+  merged=$(printf '%s' "$input" | jq -c -s -f "$HERE/findings-merge.jq" 2> /dev/null) || die "merged.json" "Cannot merge the findings in $dir/findings."
+  write_file "$dir" merged.json "$merged"
+  printf '%s\n' "$merged"
+  return 0
+}
+
 main() {
   local cmd=${1:-}
   [[ $# -gt 0 ]] && shift
   case $cmd in
     validate) [[ $# -ge 1 && $# -le 2 ]] || usage; cmd_validate "$@" ;;
+    merge) [[ $# -eq 1 ]] || usage; cmd_merge "$@" ;;
     *) usage ;;
   esac
   return $?
