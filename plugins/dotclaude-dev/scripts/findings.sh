@@ -1,23 +1,22 @@
 #!/usr/bin/env bash
-# The findings of the review angles of review-pr: check, merge and rank. Reads <pr-dir>/findings/<angle>.json, one file per angle.
-#   findings.sh validate <pr-dir> [<worktree>]
-#       prints {ok, problems, angles}: ok is true when every angle file has the shape of the contract (see references/findings-contract.json
-#       and scripts/findings-validate.jq) and at least one angle file exists. With <worktree>, every file named in a finding must exist there.
-#       The angle name is the file name without ".json"; each problem starts with it.
-#   findings.sh merge <pr-dir>
-#       reads the validated angle files, merges findings that are the same by the rule in scripts/findings-merge.jq, writes
-#       <pr-dir>/merged.json and prints the same JSON on one line.
+# The findings of the review angles of review-pr: merge and rank. Reads <pr-dir>/findings/<angle>.json, one file per angle.
+#   findings.sh merge <pr-dir> [<worktree>]
+#       checks every angle file against the shape of references/findings-contract.json (scripts/findings-check.jq), leaves out what is not
+#       valid (a file that is not JSON, or one finding with a bad field; with <worktree> also a finding whose file is not there) and
+#       merges the findings that are the same by the rule in scripts/findings-merge.jq. Writes <pr-dir>/merged.json and prints the same
+#       JSON on one line: {angles, notChecked, warnings, findings}. Each warning names what was left out and why.
 #   findings.sh rank <pr-dir>
 #       reads <pr-dir>/merged.json, <pr-dir>/body.txt (file risk) and <pr-dir>/pr.json, rates the urgency by scripts/findings-rank.jq,
 #       writes <pr-dir>/ranked.json and prints the list of the review (scripts/findings-list.jq): urgency, severity, file risk, reviewers,
-#       place and title of every finding, sorted. The merge danger text of the PR is never printed, only that the PR has one.
-# validate exits 0 whatever it finds about the files: a bad file is a result the skill stops on, not an error. A wrong argument is a usage
-# error (exit 2); a missing folder or an unreadable contract is exit 1 (see contract.sh).
+#       place and title of every finding, sorted, then what was not checked and what was left out. The merge danger text of the PR is
+#       never printed, only that the PR has one.
+# Only hard errors follow the contract in contract.sh: a wrong argument is a usage error (exit 2); a missing folder, an unreadable
+# contract or merged.json, a failed write is exit 1. A bad angle file or finding is no error: it is left out and named in the warnings.
 # Portable to bash 3.2 and BSD tools (macOS): no GNU-only options.
 set -u -o pipefail
 
 SCRIPT="findings.sh"
-SUBCOMMANDS='validate <pr-dir> [<worktree>] | merge <pr-dir> | rank <pr-dir>'
+SUBCOMMANDS='merge <pr-dir> [<worktree>] | rank <pr-dir>'
 # shellcheck source=contract.sh
 source "$(dirname "${BASH_SOURCE[0]}")/contract.sh"
 
@@ -30,43 +29,33 @@ contract_categories() {
   return 0
 }
 
-cmd_validate() {
-  local dir=$1 wt=${2:-} cats file angle out missing found=0
-  local problems="" angles=""
-  [[ -d $dir/findings ]] || die "findings" "Folder $dir/findings does not exist."
-  cats=$(contract_categories) || exit $?
-  for file in "$dir"/findings/*.json; do
-    [[ -e $file ]] || continue
-    found=1
-    angle=$(basename "$file" .json)
-    angles="$angles$angle"$'\n'
-    if ! out=$(jq -c --arg a "$angle" --argjson cats "$cats" -f "$HERE/findings-validate.jq" "$file" 2> /dev/null); then
-      problems="$problems$angle: the file is not valid JSON"$'\n'
-      continue
-    fi
-    out=$(printf '%s' "$out" | jq -r '.[]')
-    [[ -z $out ]] || problems="$problems$out"$'\n'
-    if [[ -n $wt ]]; then
-      missing=$(jq -r '.findings[]? | .file? | select(type == "string") | select(length > 0 and (startswith("/") | not) and (split("/") | any(. == "..") | not))' "$file" 2> /dev/null |
-        while IFS= read -r path; do [[ -f $wt/$path ]] || printf '%s: the file %s is not in the worktree\n' "$angle" "$path"; done)
-      [[ -z $missing ]] || problems="$problems$missing"$'\n'
-    fi
-  done
-  [[ $found -eq 1 ]] || problems="no angle wrote a findings file"$'\n'
-  jq -nc --argjson problems "$(printf '%s' "$problems" | jq -R -s 'split("\n") | map(select(length > 0))')" \
-    --argjson angles "$(printf '%s' "$angles" | jq -R -s 'split("\n") | map(select(length > 0))')" \
-    '{ok: ($problems | length == 0), problems: $problems, angles: $angles}'
+# missing_files <worktree> <parsed-angle-file>: prints the file names of the findings that are not in the worktree, as a JSON array
+missing_files() {
+  local wt=$1 parsed=$2
+  printf '%s' "$parsed" | jq -r '.findings? | arrays | .[] | .file? | strings' 2> /dev/null |
+    while IFS= read -r path; do
+      [[ -f $wt/$path ]] || printf '%s\n' "$path"
+    done | jq -R -s -c 'split("\n") | map(select(length > 0))'
   return 0
 }
 
 cmd_merge() {
-  local dir=$1 file angle input="" merged
+  local dir=$1 wt=${2:-} cats file angle parsed missing obj input="" merged
   [[ -d $dir/findings ]] || die "findings" "Folder $dir/findings does not exist."
+  [[ -z $wt || -d $wt ]] || die "worktree" "Folder $wt does not exist."
+  cats=$(contract_categories) || exit $?
   for file in "$dir"/findings/*.json; do
     [[ -e $file ]] || continue
     angle=$(basename "$file" .json)
-    input="$input$(jq -c --arg a "$angle" '{angle: $a, notChecked: .notChecked, findings: .findings}' "$file" 2> /dev/null)"$'\n' ||
-      die "$angle.json" "Cannot read $file."
+    if parsed=$(jq -c . "$file" 2> /dev/null); then
+      missing="[]"
+      [[ -z $wt ]] || missing=$(missing_files "$wt" "$parsed")
+      obj=$(printf '%s' "$parsed" | jq -c --arg a "$angle" --argjson cats "$cats" --argjson missing "$missing" -f "$HERE/findings-check.jq") ||
+        die "$angle.json" "Cannot check $file."
+    else
+      obj=$(jq -nc --arg a "$angle" '{angle: $a, notChecked: "", findings: [], warnings: ["Skipped \($a): the file is not valid JSON"]}')
+    fi
+    input="$input$obj"$'\n'
   done
   merged=$(printf '%s' "$input" | jq -c -s -f "$HERE/findings-merge.jq" 2> /dev/null) || die "merged.json" "Cannot merge the findings in $dir/findings."
   write_file "$dir" merged.json "$merged"
@@ -90,8 +79,7 @@ main() {
   local cmd=${1:-}
   [[ $# -gt 0 ]] && shift
   case $cmd in
-    validate) [[ $# -ge 1 && $# -le 2 ]] || usage; cmd_validate "$@" ;;
-    merge) [[ $# -eq 1 ]] || usage; cmd_merge "$@" ;;
+    merge) [[ $# -ge 1 && $# -le 2 ]] || usage; cmd_merge "$@" ;;
     rank) [[ $# -eq 1 ]] || usage; cmd_rank "$@" ;;
     *) usage ;;
   esac

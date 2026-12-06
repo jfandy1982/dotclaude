@@ -1,6 +1,6 @@
 # Urgency and order of the merged findings of review-pr, run by `findings.sh rank` on <pr-dir>/merged.json.
 # Variables: $body (the output of pr-body-parse.jq for the PR body), $contract (findings-contract.json, as the one element of a --slurpfile
-# array), $pr (pr.json, same). Output: {pr, head, angles, notChecked, mergeDanger (true or false), findings}, each finding as merged plus
+# array), $pr (pr.json, same). Output: {pr, head, angles, notChecked, warnings, mergeDanger (true or false), findings}, each finding as merged plus
 # severityLabel, fileRisk (Critical, Medium or Low), urgencyScore, urgency and a label per score, sorted by urgencyScore, severityScore,
 # file risk (Critical first) and id.
 # urgencyScore = min(100, highest score + the risk term of the contract for the file risk). Bands and risk terms come from the contract.
@@ -39,6 +39,7 @@ $contract[0] as $c
     head: $p.headRefOid,
     angles: .angles,
     notChecked: .notChecked,
+    warnings: (.warnings // []),
     mergeDanger: ($body.mergeDanger != null),
     findings: (.findings
       | map(. as $f

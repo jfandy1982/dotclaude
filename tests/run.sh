@@ -2813,102 +2813,96 @@ put_angle() {
   return 0
 }
 
-# expect_invalid <name> <pr-dir> <angle>: validate says ok is false and the first problem names the angle
-expect_invalid() {
-  local name=$1 dir=$2 angle=$3
-  run_plain "$findings_script" validate "$dir" "$findings_wt"
-  expect_jq "findings/validate: $name" '.ok == false and (.problems | length) >= 1 and (.problems[0] | contains($a))' --arg a "$angle"
+# expect_skipped <name> <pr-dir> <angle> <reason> <findings-left>: merge went on, with one warning that names the angle and the reason, and that many findings left
+expect_skipped() {
+  local name=$1 dir=$2 angle=$3 reason=$4 left=$5
+  run_plain "$findings_script" merge "$dir" "$findings_wt"
+  expect_jq "findings/skip: $name" '(.warnings | length) == 1 and (.warnings[0] | startswith("Skipped " + $a) and contains($r)) and (.findings | length) == $n' \
+    --arg a "$angle" --arg r "$reason" --argjson n "$left"
+  return 0
+}
+
+# bad_finding <name> <reason> <finding-json>: one bad finding in dummy-a next to one good one in another file; only the bad one is skipped
+bad_finding() {
+  local name=$1 reason=$2 bad=$3
+  dir=$(new_findings_dir)
+  put_angle "$dir" dummy-a "[$bad, $(fnd src/y.ts 9 '' bug 50)]"
+  expect_skipped "$name" "$dir" dummy-a "$reason" 1
   return 0
 }
 
 dir=$(new_findings_dir)
 put_angle "$dir" dummy-a "[$(fnd src/x.ts 12 18 bug 92)]"
 put_angle "$dir" dummy-b "[]"
-run_plain "$findings_script" validate "$dir" "$findings_wt"
-expect_jq "findings/validate: a valid set" '.ok == true and .problems == [] and .angles == ["dummy-a","dummy-b"]'
-
-run_plain "$findings_script" validate "$dir"
-expect_jq "findings/validate: the worktree argument is optional" '.ok == true'
-
-dir=$(new_findings_dir)
-put_angle "$dir" dummy-a "[$(fnd '' '' '' other 40)]"
-run_plain "$findings_script" validate "$dir" "$findings_wt"
-expect_jq "findings/validate: a PR-wide finding (no file, no line) is valid" '.ok == true'
-
-dir=$(new_findings_dir)
-printf 'this is prose, not json\n' > "$dir/findings/dummy-a.json"
-expect_invalid "a file that is not JSON" "$dir" dummy-a
-
-dir=$(new_findings_dir)
-put_angle "$dir" dummy-a "[$(fnd src/x.ts 1 '' style 50)]"
-expect_invalid "a category outside the contract" "$dir" dummy-a
-
-dir=$(new_findings_dir)
-put_angle "$dir" dummy-a "[$(fnd src/x.ts 1 '' bug 50)]"
-put_angle "$dir" dummy-b "[$(fnd src/x.ts 1 '' bug 101)]"
-expect_invalid "a score above 100" "$dir" dummy-b
-
-dir=$(new_findings_dir)
-put_angle "$dir" dummy-a "[$(fnd src/x.ts 1 '' bug 55.5)]"
-expect_invalid "a score that is not an integer" "$dir" dummy-a
-
-dir=$(new_findings_dir)
-put_angle "$dir" dummy-a "[$(fnd src/x.ts 1 '' bug -1)]"
-expect_invalid "a negative score" "$dir" dummy-a
-
-dir=$(new_findings_dir)
-put_angle "$dir" dummy-a "[$(fnd '' 5 '' bug 50)]"
-expect_invalid "a line without a file" "$dir" dummy-a
-
-dir=$(new_findings_dir)
-put_angle "$dir" dummy-a "[$(fnd src/x.ts 9 4 bug 50)]"
-expect_invalid "an endLine before the line" "$dir" dummy-a
-
-dir=$(new_findings_dir)
-put_angle "$dir" dummy-a "[$(fnd src/x.ts '' 4 bug 50)]"
-expect_invalid "an endLine without a line" "$dir" dummy-a
-
-dir=$(new_findings_dir)
-put_angle "$dir" dummy-a "[$(fnd ../x.ts 1 '' bug 50)]"
-expect_invalid "a path that leaves the worktree" "$dir" dummy-a
-
-dir=$(new_findings_dir)
-put_angle "$dir" dummy-a "[$(fnd /etc/passwd 1 '' bug 50)]"
-expect_invalid "an absolute path" "$dir" dummy-a
+run_plain "$findings_script" merge "$dir" "$findings_wt"
+expect_jq "findings/skip: a valid set has no warning" '.warnings == [] and .angles == ["dummy-a","dummy-b"] and (.findings | length) == 1'
 
 dir=$(new_findings_dir)
 put_angle "$dir" dummy-a "[$(fnd src/nope.ts 1 '' bug 50)]"
-expect_invalid "a file that is not in the worktree" "$dir" dummy-a
+run_plain "$findings_script" merge "$dir"
+expect_jq "findings/skip: without a worktree the files are not looked up" '.warnings == [] and (.findings | length) == 1'
 
 dir=$(new_findings_dir)
-put_angle "$dir" dummy-a "[$(fnd src/x.ts 1 '' bug 50 | jq -c '.title = ""')]"
-expect_invalid "an empty title" "$dir" dummy-a
+put_angle "$dir" dummy-a "[$(fnd '' '' '' other 40)]"
+run_plain "$findings_script" merge "$dir" "$findings_wt"
+expect_jq "findings/skip: a PR-wide finding (no file, no line) is valid" '.warnings == [] and (.findings | length) == 1'
 
 dir=$(new_findings_dir)
-put_angle "$dir" dummy-a "[$(fnd src/x.ts 1 '' bug 50 | jq -c 'del(.suggestion)')]"
-expect_invalid "a missing field" "$dir" dummy-a
+printf 'this is prose, not json\n' > "$dir/findings/dummy-a.json"
+put_angle "$dir" dummy-b "[$(fnd src/y.ts 9 '' bug 50)]"
+expect_skipped "a file that is not JSON is skipped as a whole" "$dir" dummy-a "not valid JSON" 1
+
+dir=$(new_findings_dir)
+printf '{"x": 1}\n' > "$dir/findings/dummy-a.json"
+expect_skipped "a file without a findings list" "$dir" dummy-a "findings" 0
+
+bad_finding "a category outside the contract" "category" "$(fnd src/x.ts 1 '' style 50)"
+bad_finding "a score above 100" "severity_score" "$(fnd src/x.ts 1 '' bug 101)"
+bad_finding "a score that is not an integer" "severity_score" "$(fnd src/x.ts 1 '' bug 55.5)"
+bad_finding "a negative score" "severity_score" "$(fnd src/x.ts 1 '' bug -1)"
+bad_finding "a line without a file" "needs a file" "$(fnd '' 5 '' bug 50)"
+bad_finding "an endLine before the line" "before" "$(fnd src/x.ts 9 4 bug 50)"
+bad_finding "an endLine without a line" "needs a line" "$(fnd src/x.ts '' 4 bug 50)"
+bad_finding "a path that leaves the worktree" "relative path" "$(fnd ../x.ts 1 '' bug 50)"
+bad_finding "an absolute path" "relative path" "$(fnd /etc/passwd 1 '' bug 50)"
+bad_finding "a file that is not in the worktree" "not in the worktree" "$(fnd src/nope.ts 1 '' bug 50)"
+bad_finding "an empty title" "non-empty" "$(fnd src/x.ts 1 '' bug 50 | jq -c '.title = ""')"
+bad_finding "a missing field" "missing field" "$(fnd src/x.ts 1 '' bug 50 | jq -c 'del(.suggestion)')"
 
 # the check covers every category of the contract file (the one source) and no other
 for category in $(jq -r '.categories | keys[]' "$findings_contract"); do
   dir=$(new_findings_dir)
   put_angle "$dir" dummy-a "[$(fnd src/x.ts 1 '' "$category" 50)]"
-  run_plain "$findings_script" validate "$dir" "$findings_wt"
-  expect_jq "findings/validate: the category $category is accepted" '.ok == true'
+  run_plain "$findings_script" merge "$dir" "$findings_wt"
+  expect_jq "findings/skip: the category $category is accepted" '.warnings == [] and (.findings | length) == 1'
 done
 
+# hard errors follow the error contract, everything else above goes on
+dir=$(new_findings_dir)
+run_plain "$findings_script" merge "$dir" "$findings_wt"
+expect_jq "findings/merge: no angle wrote a file is a result, not an error" '.angles == [] and .findings == [] and .warnings == []'
+
+run_plain "$findings_script" merge "$tmp/no-such-folder"
+expect_error "findings/merge: a missing folder is an error" 1 other false
+run_plain "$findings_script" rank "$tmp/no-such-folder"
+expect_error "findings/rank: a missing merged.json is an error" 1 other false
+dir=$(new_findings_dir)
+printf '{"angles":[],"notChecked":{},"warnings":[],"findings":[]}\n' > "$dir/merged.json"
+run_plain "$findings_script" rank "$dir"
+expect_error "findings/rank: a missing body.txt or pr.json is an error" 1 other false
 run_plain "$findings_script"
-if [[ $DATA_CODE -eq 2 ]]; then
-  report "findings/validate: wrong arguments are a usage error" ok
-else
-  report "findings/validate: wrong arguments are a usage error" fail "exit $DATA_CODE"
-fi
+expect_error "findings/merge: no arguments are a usage error" 2 usage false
+run_plain "$findings_script" merge a b c
+expect_error "findings/merge: too many arguments are a usage error" 2 usage false
+run_plain "$findings_script" validate "$dir"
+expect_error "findings: the old subcommand validate is gone" 2 usage false
 
 # merge: the dummy case of the spec, then the rules for duplicates
 dir=$(new_findings_dir)
 put_angle "$dir" dummy-a "[$(fnd src/x.ts 12 18 bug 92)]" "a said"
 put_angle "$dir" dummy-b "[$(fnd src/x.ts 15 '' bug 20), $(fnd src/y.ts 40 '' tests 55)]" "b said"
 run_plain "$findings_script" merge "$dir"
-expect_jq "findings/merge: the dummy case becomes two findings" '.angles == ["dummy-a","dummy-b"] and .notChecked == {"dummy-a": "a said", "dummy-b": "b said"} and (.findings | length) == 2'
+expect_jq "findings/merge: the dummy case becomes two findings" '.angles == ["dummy-a","dummy-b"] and .notChecked == {"dummy-a": "a said", "dummy-b": "b said"} and .warnings == [] and (.findings | length) == 2'
 expect_jq "findings/merge: F1 keeps the highest score, all scores and both reviewers" '.findings[0] | .id == "F1" and .file == "src/x.ts" and .line == 12 and .endLine == 18 and .severityScore == 92
   and .scores == [{reviewer: "dummy-a", score: 92}, {reviewer: "dummy-b", score: 20}] and .reviewers == ["dummy-a","dummy-b"] and .title == "t src/x.ts:12 bug"'
 expect_jq "findings/merge: F2 is untouched" '.findings[1] | .id == "F2" and .file == "src/y.ts" and .line == 40 and .endLine == null and .severityScore == 55 and .reviewers == ["dummy-b"]'
@@ -3096,13 +3090,34 @@ No findings.
 
 Not checked by dummy-a: a looked at nothing"
 
+# what merge skipped is printed under the list, and a run without angles says so
+dir=$(new_findings_dir)
+put_body "$dir" "" '- `src/y.ts` — y' ""
+put_angle "$dir" dummy-a "[$(fnd src/x.ts 1 '' style 50), $(fnd src/y.ts 9 '' bug 50)]"
+run_plain "$findings_script" merge "$dir" "$findings_wt"
+run_plain "$findings_script" rank "$dir"
+if grep -qE '^Skipped dummy-a finding 1: .*category' "$tmp/data.out" && grep -q '^F1 ' "$tmp/data.out"; then
+  report "findings/rank: a skipped finding is named under the list and the others stay" ok
+else
+  report "findings/rank: a skipped finding is named under the list and the others stay" fail "$(cat "$tmp/data.out")"
+fi
+
+dir=$(new_findings_dir)
+put_body "$dir" "" "" ""
+run_plain "$findings_script" merge "$dir"
+run_plain "$findings_script" rank "$dir"
+if head -n 1 "$tmp/data.out" | grep -qF 'angles: none' && grep -qF 'No findings.' "$tmp/data.out"; then
+  report "findings/rank: no angle ran" ok
+else
+  report "findings/rank: no angle ran" fail "$(cat "$tmp/data.out")"
+fi
+
 # the three subcommands never call gh (nothing is posted to the PR)
 stub=$(mktemp -d "$tmp/stub-XXXXXX")
 dir=$(new_findings_dir)
 put_body "$dir" "" '- `src/x.ts` — x' ""
 put_angle "$dir" dummy-a "[$(fnd src/x.ts 1 '' bug 50)]"
-run_stub "$stub" "$findings_script" validate "$dir"
-run_stub "$stub" "$findings_script" merge "$dir"
+run_stub "$stub" "$findings_script" merge "$dir" "$findings_wt"
 run_stub "$stub" "$findings_script" rank "$dir"
 if [[ $DATA_CODE -eq 0 && ! -s $stub/calls.log ]]; then
   report "findings/commands never call gh" ok
@@ -3150,14 +3165,13 @@ dir=$(new_findings_dir)
 for angle in dummy-a dummy-b; do
   json_block "$angles_dir/$angle.md" | sed -e 's#<first-file>#src/x.ts#g' -e 's#<second-file>#src/y.ts#g' > "$dir/findings/$angle.json"
 done
-run_plain "$findings_script" validate "$dir" "$findings_wt"
-expect_jq "findings/angles: the dummy angles write a valid findings file" '.ok == true and .angles == ["dummy-a","dummy-b"]'
-run_plain "$findings_script" merge "$dir"
+run_plain "$findings_script" merge "$dir" "$findings_wt"
+expect_jq "findings/angles: the dummy angles write valid findings files" '.warnings == [] and .angles == ["dummy-a","dummy-b"]'
 expect_jq "findings/angles: the dummy angles give two findings, one of them found by both" '(.findings | length) == 2 and .findings[0].severityScore == 92 and (.findings[0].reviewers | length) == 2 and (.findings[1].reviewers | length) == 1'
 
 # the review skill calls the findings steps and the files they need
 expect_calls "skills/review-pr runs the findings steps in its review" "$review_skill" \
-  'scripts/findings.sh" validate "<pr-dir>" "<worktree>"' 'scripts/findings.sh" merge "<pr-dir>"' 'scripts/findings.sh" rank "<pr-dir>"' \
+  'scripts/findings.sh" merge "<pr-dir>" "<worktree>"' 'scripts/findings.sh" rank "<pr-dir>"' \
   'references/review-dispatch.md' 'references/findings-contract.json' 'references/angles/' 'scripts/review-worktree.sh" check-clean "<pr.headRefOid>"'
 
 [[ ! -s $tmp/not-found ]] || report "helpers: every command a test calls exists" fail "command not found: $(sort -u "$tmp/not-found" | tr '\n' ' ')"

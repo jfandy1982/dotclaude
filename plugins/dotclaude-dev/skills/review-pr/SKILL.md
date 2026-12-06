@@ -248,19 +248,15 @@ bash "${CLAUDE_PLUGIN_ROOT}/scripts/review-worktree.sh" check-clean "<pr.headRef
 
 `ok` of the answer `{ok, problems}` is `false` → stop and show `problems`: "An angle changed the worktree. Nothing was reviewed. Remove the worktree and re-run `/review-pr`."
 
-```bash
-bash "${CLAUDE_PLUGIN_ROOT}/scripts/findings.sh" validate "<pr-dir>" "<worktree>"
-```
-
-`ok` is `false` → stop and show `problems`, one per line. Every angle of 3a must be in `angles`; one that is missing → stop: "Angle `<angle>` wrote no findings file."
-
 **3d — Merge and verify**
 
+The script checks every findings file, leaves out what is not valid and merges the findings that several angles found:
+
 ```bash
-bash "${CLAUDE_PLUGIN_ROOT}/scripts/findings.sh" merge "<pr-dir>"
+bash "${CLAUDE_PLUGIN_ROOT}/scripts/findings.sh" merge "<pr-dir>" "<worktree>"
 ```
 
-Non-zero exit → stop: "Could not merge the findings." Verification of the findings is not built yet: print "Warning: the findings are not verified yet." and drop or change nothing.
+Non-zero exit → stop: "Could not merge the findings." Every angle of 3a must be in `angles` of the printed JSON; one that is missing → print "Warning: angle `<angle>` wrote no findings file." and continue. What the script left out is named under the list in 3e. Verification of the findings is not built yet: print "Warning: the findings are not verified yet." and drop or change nothing.
 
 **3e — Rank and print**
 

@@ -1,6 +1,6 @@
 # Merge of the duplicate findings of all angles of review-pr, run by `findings.sh merge` with `jq -s`.
-# Input: one object {angle, notChecked, findings} per angle, in the order of the angle names. The files are valid (findings.sh validate).
-# Output: {angles, notChecked: {<angle>: text}, findings: [merged]}; a merged finding has id, file, line, endLine, category, title, evidence,
+# Input: one object {angle, notChecked, findings, warnings} per angle (the output of findings-check.jq), in the order of the angle names.
+# Output: {angles, notChecked: {<angle>: text}, warnings (all texts of the angles), findings: [merged]}; a merged finding has id, file, line, endLine, category, title, evidence,
 # suggestion (the text of the finding with the highest score; on a tie the first angle by name), severityScore (that highest score),
 # scores [{reviewer, score}] (highest first) and reviewers (the angle names in that order, each once).
 # Two findings are one when they have the same file, the same category (not "other") and both a line, and their line ranges
@@ -39,6 +39,7 @@ sort_by(.angle) as $angles
 | {
     angles: ($angles | map(.angle)),
     notChecked: ($angles | map({key: .angle, value: .notChecked}) | from_entries),
+    warnings: ($angles | map(.warnings // []) | add // []),
     findings: ([ $flat | groups[] | merged ]
       | sort_by([(.file == null), .file, .line, .category])
       | to_entries | map(.value + {id: "F\(.key + 1)"}))
