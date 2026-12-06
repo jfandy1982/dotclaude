@@ -1,0 +1,19 @@
+{
+  "categories": {
+    "bug": "wrong behavior or wrong logic",
+    "security": "exposes data, permits misuse or weakens a check",
+    "error-handling": "a failure that is swallowed, hidden or not handled (not wrong logic itself)",
+    "tests": "missing, wrong or weak tests",
+    "docs-text": "comments, docs, messages and wording",
+    "simplicity": "code that can be removed or made simpler",
+    "consistency": "the PR body or title disagrees with the diff",
+    "other": "fits none of the others; never merged with another finding by script"
+  },
+  "bands": [
+    { "min": 85, "label": "critical", "urgency": "MUST-DO" },
+    { "min": 60, "label": "high", "urgency": "SHOULD-DO" },
+    { "min": 30, "label": "medium", "urgency": "COULD-DO" },
+    { "min": 0, "label": "low", "urgency": "NICE-TO-HAVE" }
+  ],
+  "risk": { "Critical": 10, "Medium": 5, "Low": 0 }
+}

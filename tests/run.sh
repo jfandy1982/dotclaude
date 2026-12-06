@@ -2779,6 +2779,130 @@ fi
 # The number cleaning is done by `pr-data.sh links` (tested above): Step 2 hands the answer over through a file, never through a command
 expect_calls "skills/create-pr hands the answers over through files" "$create_skill" 'issue-answer.txt' 'alert-answer.txt'
 
+# ---- findings.sh ----
+
+findings_script="$root/plugins/dotclaude-dev/scripts/findings.sh"
+findings_contract="$root/plugins/dotclaude-dev/references/findings-contract.json"
+findings_wt=$(mktemp -d "$tmp/fwt-XXXXXX")
+mkdir -p "$findings_wt/src"
+printf 'one\n' > "$findings_wt/src/x.ts"
+printf 'two\n' > "$findings_wt/src/y.ts"
+
+# new_findings_dir: a fresh <pr-dir> with an empty findings folder
+new_findings_dir() {
+  local dir
+  dir=$(mktemp -d "$tmp/fd-XXXXXX")
+  mkdir "$dir/findings"
+  echo "$dir"
+  return 0
+}
+
+# fnd <file> <line> <endLine> <category> <score>: one finding as a JSON line; an empty file, line or endLine becomes null
+fnd() {
+  jq -nc --arg file "$1" --arg line "$2" --arg end "$3" --arg c "$4" --argjson s "$5" \
+    '{file: (if $file == "" then null else $file end), line: (if $line == "" then null else ($line | tonumber) end),
+      endLine: (if $end == "" then null else ($end | tonumber) end), category: $c,
+      title: ("t " + $file + ":" + $line + " " + $c), evidence: "code", suggestion: "fix", severity_score: $s}'
+  return 0
+}
+
+# put_angle <pr-dir> <angle> <findings-json-array> [notChecked]
+put_angle() {
+  local dir=$1 angle=$2 list=$3 note=${4:-nothing}
+  jq -n --argjson f "$list" --arg n "$note" '{findings: $f, notChecked: $n}' > "$dir/findings/$angle.json"
+  return 0
+}
+
+# expect_invalid <name> <pr-dir> <angle>: validate says ok is false and the first problem names the angle
+expect_invalid() {
+  local name=$1 dir=$2 angle=$3
+  run_plain "$findings_script" validate "$dir" "$findings_wt"
+  expect_jq "findings/validate: $name" '.ok == false and (.problems | length) >= 1 and (.problems[0] | contains($a))' --arg a "$angle"
+  return 0
+}
+
+dir=$(new_findings_dir)
+put_angle "$dir" dummy-a "[$(fnd src/x.ts 12 18 bug 92)]"
+put_angle "$dir" dummy-b "[]"
+run_plain "$findings_script" validate "$dir" "$findings_wt"
+expect_jq "findings/validate: a valid set" '.ok == true and .problems == [] and .angles == ["dummy-a","dummy-b"]'
+
+run_plain "$findings_script" validate "$dir"
+expect_jq "findings/validate: the worktree argument is optional" '.ok == true'
+
+dir=$(new_findings_dir)
+put_angle "$dir" dummy-a "[$(fnd '' '' '' other 40)]"
+run_plain "$findings_script" validate "$dir" "$findings_wt"
+expect_jq "findings/validate: a PR-wide finding (no file, no line) is valid" '.ok == true'
+
+dir=$(new_findings_dir)
+printf 'this is prose, not json\n' > "$dir/findings/dummy-a.json"
+expect_invalid "a file that is not JSON" "$dir" dummy-a
+
+dir=$(new_findings_dir)
+put_angle "$dir" dummy-a "[$(fnd src/x.ts 1 '' style 50)]"
+expect_invalid "a category outside the contract" "$dir" dummy-a
+
+dir=$(new_findings_dir)
+put_angle "$dir" dummy-a "[$(fnd src/x.ts 1 '' bug 50)]"
+put_angle "$dir" dummy-b "[$(fnd src/x.ts 1 '' bug 101)]"
+expect_invalid "a score above 100" "$dir" dummy-b
+
+dir=$(new_findings_dir)
+put_angle "$dir" dummy-a "[$(fnd src/x.ts 1 '' bug 55.5)]"
+expect_invalid "a score that is not an integer" "$dir" dummy-a
+
+dir=$(new_findings_dir)
+put_angle "$dir" dummy-a "[$(fnd src/x.ts 1 '' bug -1)]"
+expect_invalid "a negative score" "$dir" dummy-a
+
+dir=$(new_findings_dir)
+put_angle "$dir" dummy-a "[$(fnd '' 5 '' bug 50)]"
+expect_invalid "a line without a file" "$dir" dummy-a
+
+dir=$(new_findings_dir)
+put_angle "$dir" dummy-a "[$(fnd src/x.ts 9 4 bug 50)]"
+expect_invalid "an endLine before the line" "$dir" dummy-a
+
+dir=$(new_findings_dir)
+put_angle "$dir" dummy-a "[$(fnd src/x.ts '' 4 bug 50)]"
+expect_invalid "an endLine without a line" "$dir" dummy-a
+
+dir=$(new_findings_dir)
+put_angle "$dir" dummy-a "[$(fnd ../x.ts 1 '' bug 50)]"
+expect_invalid "a path that leaves the worktree" "$dir" dummy-a
+
+dir=$(new_findings_dir)
+put_angle "$dir" dummy-a "[$(fnd /etc/passwd 1 '' bug 50)]"
+expect_invalid "an absolute path" "$dir" dummy-a
+
+dir=$(new_findings_dir)
+put_angle "$dir" dummy-a "[$(fnd src/nope.ts 1 '' bug 50)]"
+expect_invalid "a file that is not in the worktree" "$dir" dummy-a
+
+dir=$(new_findings_dir)
+put_angle "$dir" dummy-a "[$(fnd src/x.ts 1 '' bug 50 | jq -c '.title = ""')]"
+expect_invalid "an empty title" "$dir" dummy-a
+
+dir=$(new_findings_dir)
+put_angle "$dir" dummy-a "[$(fnd src/x.ts 1 '' bug 50 | jq -c 'del(.suggestion)')]"
+expect_invalid "a missing field" "$dir" dummy-a
+
+# the check covers every category of the contract file (the one source) and no other
+for category in $(jq -r '.categories | keys[]' "$findings_contract"); do
+  dir=$(new_findings_dir)
+  put_angle "$dir" dummy-a "[$(fnd src/x.ts 1 '' "$category" 50)]"
+  run_plain "$findings_script" validate "$dir" "$findings_wt"
+  expect_jq "findings/validate: the category $category is accepted" '.ok == true'
+done
+
+run_plain "$findings_script"
+if [[ $DATA_CODE -eq 2 ]]; then
+  report "findings/validate: wrong arguments are a usage error" ok
+else
+  report "findings/validate: wrong arguments are a usage error" fail "exit $DATA_CODE"
+fi
+
 [[ ! -s $tmp/not-found ]] || report "helpers: every command a test calls exists" fail "command not found: $(sort -u "$tmp/not-found" | tr '\n' ' ')"
 
 echo "$passed passed, $failed failed"
