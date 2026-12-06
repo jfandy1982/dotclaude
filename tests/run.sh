@@ -2808,7 +2808,7 @@ fnd() {
 
 # put_angle <pr-dir> <angle> <findings-json-array> [notChecked]
 put_angle() {
-  local dir=$1 angle=$2 list=$3 note=${4:-nothing}
+  local dir=$1 angle=$2 list=$3 note=${4-nothing}
   jq -n --argjson f "$list" --arg n "$note" '{findings: $f, notChecked: $n}' > "$dir/findings/$angle.json"
   return 0
 }
@@ -2949,6 +2949,166 @@ dir=$(new_findings_dir)
 put_angle "$dir" dummy-a "[$(fnd src/y.ts 3 '' bug 10), $(fnd src/x.ts 30 '' bug 10), $(fnd '' '' '' other 10), $(fnd src/x.ts 2 '' tests 10)]"
 run_plain "$findings_script" merge "$dir"
 expect_jq "findings/merge: numbered by file, line and category, a PR-wide finding last" '[.findings[] | [.id, .file, .line]] == [["F1","src/x.ts",2],["F2","src/x.ts",30],["F3","src/y.ts",3],["F4",null,null]]'
+
+# rank: urgency, file risk, sort order and the printed list
+# put_body <pr-dir> <critical-bullets> <medium-bullets> <low-bullets> [<merge-danger-text>]: a PR body in the format of pr-body.md; a bullet is a full line
+put_body() {
+  local dir=$1
+  {
+    printf '## What\n\nx\n\n## Why\n\ny\n\n## File risk\n\n### 🔴 Critical\n\n'
+    [[ -z $2 ]] || printf '%s\n' "$2"
+    printf '\n### 🟡 Medium\n\n'
+    [[ -z $3 ]] || printf '%s\n' "$3"
+    printf '\n### 🟢 Low\n\n'
+    [[ -z $4 ]] || printf '%s\n' "$4"
+    [[ -z ${5:-} ]] || printf '\n## Merge danger\n\n%s\n' "$5"
+  } > "$dir/body.txt"
+  printf '{"number": 42, "headRefOid": "1234567890abcdef1234567890abcdef12345678"}\n' > "$dir/pr.json"
+  return 0
+}
+
+# expect_ranked <name> <pr-dir> <jq-filter> [jq-options...]: the filter is true on <pr-dir>/ranked.json
+expect_ranked() {
+  local name=$1 dir=$2 filter=$3
+  shift 3
+  if jq -e "$@" "$filter" "$dir/ranked.json" > /dev/null 2>&1; then
+    report "findings/rank: $name" ok
+  else
+    report "findings/rank: $name" fail "$(cat "$dir/ranked.json" 2> /dev/null)"
+  fi
+  return 0
+}
+
+# the printed list with runs of spaces turned into " | ", so the test does not depend on the column widths
+normalized_list() {
+  sed -E 's/ {2,}/ | /g' "$tmp/data.out" > "$tmp/list.txt"
+  return 0
+}
+
+dir=$(new_findings_dir)
+put_body "$dir" "" '- `src/x.ts` — the x file
+- `src/y.ts` — the y file' ""
+put_angle "$dir" dummy-a "[$(fnd src/x.ts 12 18 bug 92)]" "a said"
+put_angle "$dir" dummy-b "[$(fnd src/x.ts 15 '' bug 20), $(fnd src/y.ts 40 '' tests 55)]" "b said"
+run_plain "$findings_script" merge "$dir"
+run_plain "$findings_script" rank "$dir"
+normalized_list
+expect_text "findings/rank: the dummy case is printed as the list of the spec" "$tmp/list.txt" "Review of PR #42 at 1234567 · angles: dummy-a, dummy-b
+
+# | Urgency | Severity | File risk | Reviewers | Where | Title
+F1 | MUST-DO 97 | critical 92 (dummy-a) / low 20 (dummy-b) | Medium | 2: dummy-a, dummy-b | src/x.ts:12-18 | t src/x.ts:12 bug
+F2 | SHOULD-DO 60 | medium 55 (dummy-b) | Medium | 1: dummy-b | src/y.ts:40 | t src/y.ts:40 tests
+
+Not checked by dummy-a: a said
+Not checked by dummy-b: b said"
+expect_ranked "the dummy case urgency and ranking" "$dir" '[.findings[] | [.id, .urgencyScore, .urgency, .severityLabel]] == [["F1",97,"MUST-DO","critical"],["F2",60,"SHOULD-DO","medium"]]'
+
+# the edges of the bands, in files of the Low bucket (no bonus: urgency equals severity)
+dir=$(new_findings_dir)
+put_body "$dir" "" "" '- `src/b0.ts` — a
+- `src/b29.ts` — a
+- `src/b30.ts` — a
+- `src/b59.ts` — a
+- `src/b60.ts` — a
+- `src/b84.ts` — a
+- `src/b85.ts` — a
+- `src/b100.ts` — a'
+put_angle "$dir" dummy-a "[$(fnd src/b0.ts 1 '' bug 0), $(fnd src/b29.ts 1 '' bug 29), $(fnd src/b30.ts 1 '' bug 30), $(fnd src/b59.ts 1 '' bug 59), $(fnd src/b60.ts 1 '' bug 60), $(fnd src/b84.ts 1 '' bug 84), $(fnd src/b85.ts 1 '' bug 85), $(fnd src/b100.ts 1 '' bug 100)]"
+run_plain "$findings_script" merge "$dir"
+run_plain "$findings_script" rank "$dir"
+expect_ranked "the bands at their edges" "$dir" '[.findings[] | [.severityScore, .severityLabel, .urgency]] == [[100,"critical","MUST-DO"],[85,"critical","MUST-DO"],[84,"high","SHOULD-DO"],[60,"high","SHOULD-DO"],[59,"medium","COULD-DO"],[30,"medium","COULD-DO"],[29,"low","NICE-TO-HAVE"],[0,"low","NICE-TO-HAVE"]]'
+
+# the file risk adds to the score, the urgency is capped at 100
+dir=$(new_findings_dir)
+put_body "$dir" '- `src/c.ts` — c' '- `src/m.ts` — m' '- `src/l.ts` — l'
+put_angle "$dir" dummy-a "[$(fnd src/c.ts 1 '' bug 92), $(fnd src/m.ts 1 '' bug 40), $(fnd src/l.ts 1 '' bug 40)]"
+run_plain "$findings_script" merge "$dir"
+run_plain "$findings_script" rank "$dir"
+expect_ranked "the risk bonus is 10, 5 and 0, the cap is 100" "$dir" '[.findings[] | {(.file): .urgencyScore}] | add == {"src/c.ts": 100, "src/m.ts": 45, "src/l.ts": 40}'
+expect_ranked "the severity label ignores the file risk" "$dir" '[.findings[] | select(.file == "src/m.ts") | .severityLabel] == ["medium"]'
+
+# which bullet a file belongs to
+dir=$(new_findings_dir)
+put_body "$dir" '- `src/auth/` — the auth folder' '- `src/app/foo.{ts,spec.ts}` — the foo component' '- `README.md` — docs
+- `src/auth/login.ts` — also named as low: the higher bucket wins'
+put_angle "$dir" dummy-a "[$(fnd src/auth/login.ts 1 '' bug 50), $(fnd src/app/foo.spec.ts 1 '' bug 50), $(fnd README.md 1 '' bug 50), $(fnd src/unknown.ts 1 '' bug 50), $(fnd '' '' '' other 50)]"
+run_plain "$findings_script" merge "$dir"
+run_plain "$findings_script" rank "$dir"
+expect_ranked "a directory, a brace pattern, an exact path, the higher bucket, and the default Medium" "$dir" '[.findings[] | {(.file // "none"): .fileRisk}] | add == {"src/auth/login.ts": "Critical", "src/app/foo.spec.ts": "Medium", "README.md": "Low", "src/unknown.ts": "Medium", "none": "Medium"}'
+
+dir=$(new_findings_dir)
+put_body "$dir" "" "" ""
+put_angle "$dir" dummy-a "[$(fnd src/x.ts 1 '' bug 50)]"
+run_plain "$findings_script" merge "$dir"
+run_plain "$findings_script" rank "$dir"
+expect_ranked "an empty file risk section rates every file Medium" "$dir" '[.findings[].fileRisk] == ["Medium"]'
+
+# merge danger is a header line and nothing else
+dir=$(new_findings_dir)
+put_body "$dir" "" '- `src/x.ts` — x' "" 'Drops column legacy_id; reverting does not restore the data.'
+put_angle "$dir" dummy-a "[$(fnd src/x.ts 1 '' bug 50)]"
+run_plain "$findings_script" merge "$dir"
+run_plain "$findings_script" rank "$dir"
+dir2=$(new_findings_dir)
+put_body "$dir2" "" '- `src/x.ts` — x' ""
+put_angle "$dir2" dummy-a "[$(fnd src/x.ts 1 '' bug 50)]"
+run_plain "$findings_script" merge "$dir2"
+run_plain "$findings_script" rank "$dir2"
+run_plain "$findings_script" rank "$dir"
+if grep -qF 'PR has merge danger: one-way (not part of the rating)' "$tmp/data.out" && ! grep -qF 'legacy_id' "$tmp/data.out"; then
+  report "findings/rank: a one-way PR gets the header line and not its text" ok
+else
+  report "findings/rank: a one-way PR gets the header line and not its text" fail "$(cat "$tmp/data.out")"
+fi
+run_plain "$findings_script" rank "$dir2"
+if [[ -s $dir2/ranked.json ]] && ! grep -qF 'merge danger' "$tmp/data.out" && [[ $(jq -c '[.findings[].urgencyScore]' "$dir/ranked.json") == "$(jq -c '[.findings[].urgencyScore]' "$dir2/ranked.json")" ]]; then
+  report "findings/rank: a two-way PR has no header line and the same scores" ok
+else
+  report "findings/rank: a two-way PR has no header line and the same scores" fail "$(cat "$tmp/data.out")"
+fi
+
+# the order of the list
+dir=$(new_findings_dir)
+put_body "$dir" "" '- `src/m.ts` — m' '- `src/l.ts` — l'
+put_angle "$dir" dummy-a "[$(fnd src/m.ts 1 '' bug 55), $(fnd src/l.ts 1 '' bug 60)]"
+run_plain "$findings_script" merge "$dir"
+run_plain "$findings_script" rank "$dir"
+expect_ranked "the same urgency is ordered by severity" "$dir" '[.findings[] | [.file, .urgencyScore, .severityScore]] == [["src/l.ts",60,60],["src/m.ts",60,55]]'
+
+dir=$(new_findings_dir)
+put_body "$dir" '- `src/c.ts` — c' '- `src/m.ts` — m' ""
+put_angle "$dir" dummy-a "[$(fnd src/c.ts 1 '' bug 95), $(fnd src/m.ts 1 '' bug 98)]"
+run_plain "$findings_script" merge "$dir"
+run_plain "$findings_script" rank "$dir"
+expect_ranked "a capped urgency is still ordered by severity" "$dir" '[.findings[] | [.file, .urgencyScore]] == [["src/m.ts",100],["src/c.ts",100]]'
+
+# nothing found
+dir=$(new_findings_dir)
+put_body "$dir" "" "" ""
+put_angle "$dir" dummy-a "[]" "a looked at nothing"
+put_angle "$dir" dummy-b "[]" ""
+run_plain "$findings_script" merge "$dir"
+run_plain "$findings_script" rank "$dir"
+normalized_list
+expect_text "findings/rank: no findings says what ran and what was not checked" "$tmp/list.txt" "Review of PR #42 at 1234567 · angles: dummy-a, dummy-b
+
+No findings.
+
+Not checked by dummy-a: a looked at nothing"
+
+# the three subcommands never call gh (nothing is posted to the PR)
+stub=$(mktemp -d "$tmp/stub-XXXXXX")
+dir=$(new_findings_dir)
+put_body "$dir" "" '- `src/x.ts` — x' ""
+put_angle "$dir" dummy-a "[$(fnd src/x.ts 1 '' bug 50)]"
+run_stub "$stub" "$findings_script" validate "$dir"
+run_stub "$stub" "$findings_script" merge "$dir"
+run_stub "$stub" "$findings_script" rank "$dir"
+if [[ $DATA_CODE -eq 0 && ! -s $stub/calls.log ]]; then
+  report "findings/commands never call gh" ok
+else
+  report "findings/commands never call gh" fail "exit $DATA_CODE; calls: $(cat "$stub/calls.log" 2> /dev/null)"
+fi
 
 [[ ! -s $tmp/not-found ]] || report "helpers: every command a test calls exists" fail "command not found: $(sort -u "$tmp/not-found" | tr '\n' ' ')"
 

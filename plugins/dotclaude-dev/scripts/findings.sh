@@ -7,7 +7,10 @@
 #   findings.sh merge <pr-dir>
 #       reads the validated angle files, merges findings that are the same by the rule in scripts/findings-merge.jq, writes
 #       <pr-dir>/merged.json and prints the same JSON on one line.
-#   findings.sh rank <pr-dir>: not built yet.
+#   findings.sh rank <pr-dir>
+#       reads <pr-dir>/merged.json, <pr-dir>/body.txt (file risk) and <pr-dir>/pr.json, rates the urgency by scripts/findings-rank.jq,
+#       writes <pr-dir>/ranked.json and prints the list of the review (scripts/findings-list.jq): urgency, severity, file risk, reviewers,
+#       place and title of every finding, sorted. The merge danger text of the PR is never printed, only that the PR has one.
 # validate exits 0 whatever it finds about the files: a bad file is a result the skill stops on, not an error. A wrong argument is a usage
 # error (exit 2); a missing folder or an unreadable contract is exit 1 (see contract.sh).
 # Portable to bash 3.2 and BSD tools (macOS): no GNU-only options.
@@ -71,12 +74,25 @@ cmd_merge() {
   return 0
 }
 
+cmd_rank() {
+  local dir=$1 body ranked
+  [[ -f $dir/merged.json ]] || die "merged.json" "Folder $dir has no merged.json. Run merge first."
+  [[ -f $dir/body.txt && -f $dir/pr.json ]] || die "pr.json" "Folder $dir lacks pr.json or body.txt."
+  body=$(jq -Rs -f "$HERE/pr-body-parse.jq" "$dir/body.txt" 2> /dev/null) || die "body.txt" "The body of the PR could not be read."
+  ranked=$(jq -c --argjson body "$body" --slurpfile contract "$CONTRACT" --slurpfile pr "$dir/pr.json" \
+    -f "$HERE/findings-rank.jq" "$dir/merged.json" 2> /dev/null) || die "ranked.json" "Cannot rank the findings in $dir/merged.json."
+  write_file "$dir" ranked.json "$ranked"
+  printf '%s\n' "$ranked" | jq -r -f "$HERE/findings-list.jq" || die "list" "Cannot print the list."
+  return 0
+}
+
 main() {
   local cmd=${1:-}
   [[ $# -gt 0 ]] && shift
   case $cmd in
     validate) [[ $# -ge 1 && $# -le 2 ]] || usage; cmd_validate "$@" ;;
     merge) [[ $# -eq 1 ]] || usage; cmd_merge "$@" ;;
+    rank) [[ $# -eq 1 ]] || usage; cmd_rank "$@" ;;
     *) usage ;;
   esac
   return $?
