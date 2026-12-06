@@ -3110,6 +3110,51 @@ else
   report "findings/commands never call gh" fail "exit $DATA_CODE; calls: $(cat "$stub/calls.log" 2> /dev/null)"
 fi
 
+# the angle files and the dispatch reference
+angles_dir="$root/plugins/dotclaude-dev/references/angles"
+dispatch_ref="$root/plugins/dotclaude-dev/references/review-dispatch.md"
+
+# frontmatter_value <file> <key>: the value of a key of the first frontmatter block
+frontmatter_value() {
+  awk -v k="$2" '/^---$/ { n++; next } n == 1 && index($0, k ": ") == 1 { print substr($0, length(k) + 3) }' "$1"
+  return 0
+}
+
+for angle_file in "$angles_dir"/*.md; do
+  angle_name=$(basename "$angle_file" .md)
+  missing=""
+  for key in name description applies-to model effort; do
+    [[ -n $(frontmatter_value "$angle_file" "$key") ]] || missing="$missing $key"
+  done
+  if [[ -z $missing && $(frontmatter_value "$angle_file" name) == "$angle_name" ]]; then
+    report "findings/angles: $angle_name has its frontmatter and its name is the file name" ok
+  else
+    report "findings/angles: $angle_name has its frontmatter and its name is the file name" fail "missing:$missing"
+  fi
+done
+
+if [[ -f $dispatch_ref ]] && grep -qF 'findings-contract.json' "$dispatch_ref" && ! grep -qE 'error-handling|docs-text' "$dispatch_ref"; then
+  report "findings/dispatch: the categories are read from the contract file, not copied" ok
+else
+  report "findings/dispatch: the categories are read from the contract file, not copied" fail "$dispatch_ref"
+fi
+
+# the two dummy angles carry the file they would write: with the placeholders replaced it is valid and gives the dummy case of the spec
+# json_block <file>: the first fenced json block of a file
+json_block() {
+  awk '/^```json$/ { grab = 1; next } grab && /^```$/ { exit } grab { print }' "$1"
+  return 0
+}
+
+dir=$(new_findings_dir)
+for angle in dummy-a dummy-b; do
+  json_block "$angles_dir/$angle.md" | sed -e 's#<first-file>#src/x.ts#g' -e 's#<second-file>#src/y.ts#g' > "$dir/findings/$angle.json"
+done
+run_plain "$findings_script" validate "$dir" "$findings_wt"
+expect_jq "findings/angles: the dummy angles write a valid findings file" '.ok == true and .angles == ["dummy-a","dummy-b"]'
+run_plain "$findings_script" merge "$dir"
+expect_jq "findings/angles: the dummy angles give two findings, one of them found by both" '(.findings | length) == 2 and .findings[0].severityScore == 92 and (.findings[0].reviewers | length) == 2 and (.findings[1].reviewers | length) == 1'
+
 [[ ! -s $tmp/not-found ]] || report "helpers: every command a test calls exists" fail "command not found: $(sort -u "$tmp/not-found" | tr '\n' ' ')"
 
 echo "$passed passed, $failed failed"
